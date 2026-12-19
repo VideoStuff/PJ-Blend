@@ -1,0 +1,8 @@
+{
+  "name": "Remix ProMap AV Calculator",
+  "description": "Calculate throw distances, blending zones, and screen setups, then export comprehensive projection mapping PDF reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

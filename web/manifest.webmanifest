@@ -1,0 +1,57 @@
+{
+  "id": "./",
+  "name": "PJ Blend — AV Projection & Blend Calculator",
+  "short_name": "PJ Blend",
+  "description": "Professional AV projection mapping, edge-blending, lens throw, rigging weight, power, and CAD diagram engineering calculator. Works fully offline.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0B0E14",
+  "theme_color": "#0B0E14",
+  "categories": ["utilities", "productivity", "business"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Calculator",
+      "short_name": "Calculator",
+      "description": "Open the optical blend and throw calculator",
+      "url": "./index.html#calculator",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Presets & Catalog",
+      "short_name": "Presets",
+      "description": "Browse projector specs, screen presets, and saved setups",
+      "url": "./index.html#presets",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Engineering Report",
+      "short_name": "Report",
+      "description": "Preview and print the 2-page PDF engineering report",
+      "url": "./index.html#report",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}
