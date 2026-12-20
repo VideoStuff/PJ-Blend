@@ -2,20 +2,24 @@ package com.example.ui.diagrams
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -40,6 +44,7 @@ import com.example.ui.theme.LocalStudioColors
 import com.example.ui.theme.ProjectorChannelColors
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -66,40 +71,56 @@ fun ProjectionDiagramCanvas(
     val studioColors = LocalStudioColors.current
     val colorScheme = MaterialTheme.colorScheme
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(height)
-            .clip(RoundedCornerShape(16.dp))
-            .background(studioColors.diagramBg)
-            .border(1.dp, colorScheme.outline, RoundedCornerShape(16.dp))
-            .testTag("diagram_viewport_${activeTab.name.lowercase(Locale.US)}")
-    ) {
-        when (activeTab) {
-            DiagramTab.FRONT_BLEND -> FrontBlendElevationCanvas(
-                config = config,
-                result = result,
-                unit = unit,
-                selectedProjectorIndex = selectedProjectorIndex,
-                showBlendHatch = showBlendHatch,
-                showCenterMarks = showCenterMarks,
-                showPixelGrid = showPixelGrid,
-                onSelectProjector = onSelectProjector,
-            )
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val targetHeight = if (activeTab == DiagramTab.TOP_PLAN) {
+            val minWorldX = min(0.0, result.rigPoints.minOfOrNull { it.leftMeters } ?: 0.0)
+            val maxWorldX = max(config.screenWidthMeters, result.rigPoints.maxOfOrNull { it.rightMeters } ?: config.screenWidthMeters)
+            val spanW = (maxWorldX - minWorldX).coerceAtLeast(1.0)
+            val maxDepthM = max(result.maxThrowMeters, result.activeThrowMeters).coerceAtLeast(1.5) * 1.08
+            val availW = (maxWidth - 134.dp).coerceAtLeast(120.dp)
+            val targetSpanDp = availW * 0.78f
+            val desired = 128.dp + targetSpanDp * (maxDepthM / spanW).toFloat()
+            desired.coerceIn(280.dp, 540.dp)
+        } else {
+            height
+        }
+        val animatedHeight by animateDpAsState(targetValue = targetHeight, label = "diagram_height")
 
-            DiagramTab.TOP_PLAN -> TopDownThrowPlanCanvas(
-                config = config,
-                result = result,
-                unit = unit,
-                selectedProjectorIndex = selectedProjectorIndex,
-                onSelectProjector = onSelectProjector,
-            )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(animatedHeight)
+                .clip(RoundedCornerShape(16.dp))
+                .background(studioColors.diagramBg)
+                .border(1.dp, colorScheme.outline, RoundedCornerShape(16.dp))
+                .testTag("diagram_viewport_${activeTab.name.lowercase(Locale.US)}")
+        ) {
+            when (activeTab) {
+                DiagramTab.FRONT_BLEND -> FrontBlendElevationCanvas(
+                    config = config,
+                    result = result,
+                    unit = unit,
+                    selectedProjectorIndex = selectedProjectorIndex,
+                    showBlendHatch = showBlendHatch,
+                    showCenterMarks = showCenterMarks,
+                    showPixelGrid = showPixelGrid,
+                    onSelectProjector = onSelectProjector,
+                )
 
-            DiagramTab.SIDE_CONE -> SideElevationConeCanvas(
-                config = config,
-                result = result,
-                unit = unit,
-            )
+                DiagramTab.TOP_PLAN -> TopDownThrowPlanCanvas(
+                    config = config,
+                    result = result,
+                    unit = unit,
+                    selectedProjectorIndex = selectedProjectorIndex,
+                    onSelectProjector = onSelectProjector,
+                )
+
+                DiagramTab.SIDE_CONE -> SideElevationConeCanvas(
+                    config = config,
+                    result = result,
+                    unit = unit,
+                )
+            }
         }
     }
 }
@@ -558,20 +579,29 @@ private fun TopDownThrowPlanCanvas(
                 }
             }
     ) {
-        drawBlueprintGrid(studioColors.gridLine.copy(alpha = 0.25f))
-
-        val padLeft = 62.dp.toPx()
-        val padRight = 22.dp.toPx()
-        val padTop = 32.dp.toPx()
+        val padLeft = 52.dp.toPx()
+        val padRight = 82.dp.toPx()
+        val padTop = 38.dp.toPx()
         val padBottom = 86.dp.toPx()
 
         val availW = (size.width - padLeft - padRight).coerceAtLeast(40f)
         val availH = (size.height - padTop - padBottom).coerceAtLeast(40f)
 
-        val maxDepthM = max(result.maxThrowMeters, result.activeThrowMeters).coerceAtLeast(1.0) * 1.08
+        val rawMaxDepthM = max(result.maxThrowMeters, result.activeThrowMeters).coerceAtLeast(1.5)
+        val maxDepthDisplay = UnitFormatter.metersToDisplay(rawMaxDepthM * 1.08, unit)
+        val stepCandidates = if (unit == MeasurementUnit.IMPERIAL) {
+            listOf(2, 5, 10, 20, 25, 50, 100)
+        } else {
+            listOf(1, 2, 5, 10, 20, 50)
+        }
+        val stepDisplay = stepCandidates.firstOrNull { maxDepthDisplay / it <= 6.5 } ?: stepCandidates.last()
+        val stepMeters = UnitFormatter.displayToMeters(stepDisplay.toDouble(), unit)
+        val maxDepthM = max(rawMaxDepthM * 1.08, ceil(rawMaxDepthM / stepMeters) * stepMeters)
+
         val minWorldX = min(0.0, result.rigPoints.minOfOrNull { it.leftMeters } ?: 0.0)
         val maxWorldX = max(config.screenWidthMeters, result.rigPoints.maxOfOrNull { it.rightMeters } ?: config.screenWidthMeters)
         val spanW = (maxWorldX - minWorldX).coerceAtLeast(1.0)
+        // Strict 1:1 true geometric scale
         val scale = min(availW / spanW.toFloat(), availH / maxDepthM.toFloat())
 
         val totalPxW = spanW.toFloat() * scale
@@ -583,29 +613,109 @@ private fun TopDownThrowPlanCanvas(
         fun xOf(meters: Double): Float = originX + meters.toFloat() * scale
         fun yOf(depthMeters: Double): Float = screenY + depthMeters.toFloat() * scale
 
+        val clX = xOf(config.screenWidthMeters / 2.0)
+        val stepPx = stepMeters.toFloat() * scale
+
+        // 1. Calibrated 1:1 square floor grid aligned to screen plane (0) and CL
+        val gridLeft = padLeft - 4.dp.toPx()
+        val gridRight = size.width - 8.dp.toPx()
+        val gridTop = 22.dp.toPx()
+        val gridBottom = size.height - 8.dp.toPx()
+        if (stepPx >= 8.dp.toPx()) {
+            val gridCol = studioColors.gridLine.copy(alpha = 0.28f)
+            clipRect(gridLeft, gridTop, gridRight, gridBottom) {
+                var k = -1
+                while (true) {
+                    val gy = screenY + k * stepPx
+                    if (gy > gridBottom + 1f) break
+                    if (gy >= gridTop - 1f) {
+                        drawLine(gridCol, Offset(gridLeft, gy), Offset(gridRight, gy), strokeWidth = 1f)
+                    }
+                    k++
+                }
+                val leftCount = ceil((clX - gridLeft) / stepPx).toInt() + 1
+                val rightCount = ceil((gridRight - clX) / stepPx).toInt() + 1
+                for (i in -leftCount..rightCount) {
+                    val gx = clX + i * stepPx
+                    if (gx in (gridLeft - 1f)..(gridRight + 1f)) {
+                        drawLine(gridCol, Offset(gx, gridTop), Offset(gx, gridBottom), strokeWidth = 1f)
+                    }
+                }
+            }
+        }
+
+        // 2. Calibrated vertical distance ruler on the left (0 ft, 10 ft, 20 ft, ...)
+        val rulerX = padLeft - 6.dp.toPx()
+        val maxTickIdx = ceil(maxDepthM / stepMeters).toInt()
+        val rulerBottomY = min(size.height - 12.dp.toPx(), yOf(maxTickIdx * stepMeters))
+        val unitShort = if (unit == MeasurementUnit.IMPERIAL) "ft" else "m"
+        val rulerPaint = Paint().apply {
+            isAntiAlias = true
+            textAlign = Paint.Align.RIGHT
+            typeface = Typeface.MONOSPACE
+            textSize = 8.5.dp.toPx()
+            color = colorScheme.onSurfaceVariant.toArgb()
+        }
+        drawLine(
+            color = colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+            start = Offset(rulerX, screenY),
+            end = Offset(rulerX, rulerBottomY),
+            strokeWidth = 1.dp.toPx(),
+        )
+        for (k in 0..maxTickIdx) {
+            val yTick = yOf(k * stepMeters)
+            if (yTick > size.height - 10.dp.toPx()) break
+            drawLine(
+                color = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                start = Offset(rulerX, yTick),
+                end = Offset(rulerX + 5.dp.toPx(), yTick),
+                strokeWidth = 1.dp.toPx(),
+            )
+            drawContext.canvas.nativeCanvas.drawText(
+                "${k * stepDisplay} $unitShort",
+                rulerX - 4.dp.toPx(),
+                yTick + rulerPaint.textSize * 0.34f,
+                rulerPaint,
+            )
+            if (k < maxTickIdx && stepPx >= 24.dp.toPx()) {
+                val subs = if (stepPx >= 44.dp.toPx()) 4 else 2
+                for (s in 1 until subs) {
+                    val ySub = yTick + (stepPx * s) / subs
+                    if (ySub > size.height - 12.dp.toPx()) break
+                    val len = if (s == subs / 2) 3.8.dp.toPx() else 2.4.dp.toPx()
+                    drawLine(
+                        color = colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                        start = Offset(rulerX, ySub),
+                        end = Offset(rulerX + len, ySub),
+                        strokeWidth = 0.8.dp.toPx(),
+                    )
+                }
+            }
+        }
+
         val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
         if (!config.isCustomThrowMode && config.selectedLens?.isFixed != true) {
             val minThrowY = yOf(result.minThrowMeters)
             val maxThrowY = yOf(result.maxThrowMeters)
             val bandColor = if (result.isThrowWithinLensRange) {
-                studioColors.nominal.copy(alpha = 0.12f)
+                studioColors.nominal.copy(alpha = 0.16f)
             } else {
-                colorScheme.error.copy(alpha = 0.14f)
+                colorScheme.error.copy(alpha = 0.16f)
             }
             drawRect(
                 color = bandColor,
                 topLeft = Offset(originX, minThrowY),
                 size = Size(screenPxW, (maxThrowY - minThrowY).coerceAtLeast(2f)),
             )
-            drawLine(studioColors.nominal.copy(alpha = 0.55f), Offset(originX, minThrowY), Offset(originX + screenPxW, minThrowY), strokeWidth = 1f, pathEffect = dash)
-            drawLine(studioColors.nominal.copy(alpha = 0.55f), Offset(originX, maxThrowY), Offset(originX + screenPxW, maxThrowY), strokeWidth = 1f, pathEffect = dash)
+            val edgeCol = if (result.isThrowWithinLensRange) studioColors.nominal.copy(alpha = 0.55f) else colorScheme.error.copy(alpha = 0.55f)
+            drawLine(edgeCol, Offset(originX, minThrowY), Offset(originX + screenPxW, minThrowY), strokeWidth = 1f, pathEffect = dash)
+            drawLine(edgeCol, Offset(originX, maxThrowY), Offset(originX + screenPxW, maxThrowY), strokeWidth = 1f, pathEffect = dash)
         }
 
         val topRow = result.rigPoints.filter { it.row == 0 }
         val activeThrowY = yOf(result.activeThrowMeters)
 
         // Screen Centerline (CL) & Screen Edge reference drop guides
-        val clX = xOf(config.screenWidthMeters / 2.0)
         drawLine(
             color = studioColors.nominal.copy(alpha = 0.65f),
             start = Offset(clX, screenY),
@@ -973,47 +1083,46 @@ private fun TopDownThrowPlanCanvas(
             }
         }
 
-        val dimX = worldOriginX - 18.dp.toPx()
-        drawVerticalDimensionLine(
-            top = Offset(dimX, screenY),
-            bottom = Offset(dimX, activeThrowY),
-            label = UnitFormatter.formatLength(result.activeThrowMeters, unit, 1),
-            lineColor = if (result.isThrowWithinLensRange) colorScheme.primary else colorScheme.error,
-            textColor = if (result.isThrowWithinLensRange) colorScheme.primary else colorScheme.error,
+        // Right-side vertical THROW dimension callout (matching Option 3 layout)
+        val throwDimColor = if (result.isThrowWithinLensRange) studioColors.blendAccent else colorScheme.error
+        val rightDimX = min(size.width - 42.dp.toPx(), originX + screenPxW + 16.dp.toPx())
+        drawLine(throwDimColor, Offset(originX + screenPxW + 3.dp.toPx(), screenY), Offset(rightDimX + 4.dp.toPx(), screenY), strokeWidth = 1.1.dp.toPx())
+        drawLine(throwDimColor, Offset(rightDimX, screenY), Offset(rightDimX, activeThrowY), strokeWidth = 1.1.dp.toPx())
+        drawLine(throwDimColor, Offset(rightDimX - 4.dp.toPx(), activeThrowY), Offset(rightDimX + 4.dp.toPx(), activeThrowY), strokeWidth = 1.1.dp.toPx())
+        drawBadgeText(
+            text = "THROW ${UnitFormatter.formatLengthCompact(result.activeThrowMeters, unit)}",
+            center = Offset(min(size.width - 38.dp.toPx(), max(rightDimX, originX + screenPxW + 34.dp.toPx())), (screenY + activeThrowY) / 2f),
+            bgColor = studioColors.diagramBg.copy(alpha = 0.94f),
+            borderColor = throwDimColor,
+            textColor = throwDimColor,
+        )
+
+        // Top-right calibrated scale legend (SCALE: 1 SQ = 10 FT)
+        val scaleBadgeText = "1 SQ = $stepDisplay ${unitShort.uppercase(Locale.US)}"
+        drawBadgeText(
+            text = scaleBadgeText,
+            center = Offset(size.width - 44.dp.toPx(), 13.dp.toPx()),
+            bgColor = studioColors.diagramBg.copy(alpha = 0.94f),
+            borderColor = colorScheme.outline,
+            textColor = colorScheme.onSurface,
         )
 
         val topCaptionPaint = Paint().apply {
             isAntiAlias = true
-            textAlign = Paint.Align.CENTER
+            textAlign = Paint.Align.LEFT
             typeface = Typeface.MONOSPACE
-            textSize = if (isSideConverge) 8.4.dp.toPx() else 9.2.dp.toPx()
+            textSize = 8.4.dp.toPx()
             color = colorScheme.onSurfaceVariant.toArgb()
         }
-        val spacingPart = if (config.cols > 1) {
-            "Δ ${UnitFormatter.formatLengthCompact(result.centerSpacingXMeters, unit)} · "
-        } else {
-            ""
-        }
-        val clPart = when {
-            isAsymmetricTop -> "CL ${UnitFormatter.formatCenterOffsetCompact(result.closestLensToCenterSignedXMeters, unit)} · "
-            config.cols == 1 -> "CL 0 · "
-            config.cols % 2 == 0 -> "CL ±${UnitFormatter.formatLengthCompact(result.closestLensToCenterXMeters, unit)} · "
-            else -> "CL 0/±${UnitFormatter.formatLengthCompact(result.nearestOffCenterLensXMeters, unit)} · "
-        }
-        val ovPart = if (result.horizontalOvershootMeters > 0.005) {
-            " · OV +${UnitFormatter.formatLengthCompact(result.horizontalOvershootMeters, unit)}"
-        } else {
-            " · HFOV ${String.format(Locale.US, "%.1f°", result.hFovDegrees)}"
-        }
         val topCaptionText = if (isSideConverge) {
-            "AVG PAIR CL · ${spacingPart}${clPart}SOLID=L / DASH=R"
+            "1:1 THROW PLAN · AVG PAIR (SOLID L / DASH R)"
         } else {
-            "${spacingPart}${clPart}EDGE ${UnitFormatter.formatLengthCompact(result.endToClosestLensXMeters, unit)}$ovPart"
+            "1:1 THROW PLAN · ${UnitFormatter.formatRatio(result.activeThrowRatio)} · HFOV ${String.format(Locale.US, "%.1f°", result.hFovDegrees)}"
         }
         drawContext.canvas.nativeCanvas.drawText(
             topCaptionText,
-            worldOriginX + totalPxW / 2f,
-            screenY - 11.dp.toPx(),
+            10.dp.toPx(),
+            16.dp.toPx(),
             topCaptionPaint,
         )
     }
