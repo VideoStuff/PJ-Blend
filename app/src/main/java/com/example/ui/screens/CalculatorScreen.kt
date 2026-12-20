@@ -758,7 +758,11 @@ private fun TelemetryGridSection(uiState: ThrowMapUiState) {
                 label = "Luminance",
                 value = UnitFormatter.formatLuminancePrimary(result, unit),
                 subtitle = String.format(Locale.US, "%.0f nits · %.0f lux", result.luminanceNits, result.illuminanceLux),
-                accentColor = if (result.luminanceFootLamberts >= ProjectionEngine.RECOMMENDED_LUMINANCE_FL) studioColors.nominal else studioColors.blendAccent,
+                accentColor = when {
+                    result.luminanceFootLamberts < ProjectionEngine.CRITICAL_LUMINANCE_FL -> cs.error
+                    result.luminanceFootLamberts < ProjectionEngine.RECOMMENDED_LUMINANCE_FL -> studioColors.blendAccent
+                    else -> studioColors.nominal
+                },
                 modifier = Modifier.weight(1f),
             )
         }
@@ -1628,14 +1632,27 @@ private fun BrightnessPhotometricsSection(
             title = "Brightness & Photometrics",
             icon = Icons.Default.LightMode,
             trailing = {
+                val lumColor = when {
+                    res.luminanceFootLamberts < ProjectionEngine.CRITICAL_LUMINANCE_FL -> cs.error
+                    res.luminanceFootLamberts < ProjectionEngine.RECOMMENDED_LUMINANCE_FL -> studioColors.blendAccent
+                    else -> studioColors.nominal
+                }
                 Text(
                     text = res.brightnessGrade.label.substringBefore(" ("),
                     style = TelemetryValueStyle,
-                    color = if (res.luminanceFootLamberts >= ProjectionEngine.RECOMMENDED_LUMINANCE_FL) studioColors.nominal else studioColors.blendAccent,
+                    color = lumColor,
                 )
             },
         ) {
-            SpecKeyValueRow("Foot-Lamberts (fL)", String.format(Locale.US, "%.1f fL", res.luminanceFootLamberts), cs.primary)
+            SpecKeyValueRow(
+                "Foot-Lamberts (fL)",
+                String.format(Locale.US, "%.1f fL", res.luminanceFootLamberts),
+                when {
+                    res.luminanceFootLamberts < ProjectionEngine.CRITICAL_LUMINANCE_FL -> cs.error
+                    res.luminanceFootLamberts < ProjectionEngine.RECOMMENDED_LUMINANCE_FL -> studioColors.blendAccent
+                    else -> studioColors.nominal
+                },
+            )
             SpecKeyValueRow("Luminance (SI Nits)", String.format(Locale.US, "%.0f cd/m²", res.luminanceNits))
             SpecKeyValueRow("Surface Illuminance", String.format(Locale.US, "%.0f lux", res.illuminanceLux))
             if (cfg.stackingMode != StackingMode.SINGLE) {

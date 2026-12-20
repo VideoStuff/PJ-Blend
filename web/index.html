@@ -1068,7 +1068,9 @@
     const KG_TO_LBS = 2.20462262;
     const MM_PER_INCH = 25.4;
     const SIDE_CONVERGE_CAGE_CLEARANCE_MM = 150.0;
+    const CRITICAL_LUMINANCE_FL = 40.0;
     const RECOMMENDED_LUMINANCE_FL = 50.0;
+    const IDEAL_MAX_LUMINANCE_FL = 70.0;
 
     const CHANNEL_COLORS_DARK = ['#22D3EE','#38BDF8','#818CF8','#34D399','#A78BFA','#2DD4BF','#60A5FA','#4ADE80'];
     const CHANNEL_COLORS_LIGHT = ['#0284C7','#2563EB','#4F46E5','#059669','#7C3AED','#0D9488','#0369A1','#16A34A'];
@@ -1086,10 +1088,10 @@
     };
 
     const BRIGHTNESS_GRADES = {
-      LOW: { key: 'LOW', label: 'Low (<12 fL)', detail: 'Below 50 fL target · darkroom / pitch-black only' },
-      CINEMA: { key: 'CINEMA', label: 'Cinema (12–22 fL)', detail: 'Below 50 fL target · darkened theater or museum' },
-      LIVE_EVENT: { key: 'LIVE_EVENT', label: 'Moderate (22–50 fL)', detail: 'Below 50 fL target · controlled lighting only' },
-      HIGH_AMBIENT: { key: 'HIGH_AMBIENT', label: 'Recommended (50+ fL)', detail: 'Meets 50+ fL target · live events & ambient light' },
+      CRITICAL_LOW: { key: 'CRITICAL_LOW', label: 'Critical Low (<40 fL)', detail: 'Critically low luminance · below 40 fL minimum' },
+      LOW: { key: 'LOW', label: 'Low (40–50 fL)', detail: 'Low luminance · below 50–70 fL ideal range' },
+      IDEAL: { key: 'IDEAL', label: 'Ideal (50–70 fL)', detail: 'Ideal surface luminance for live events & ambient light' },
+      HIGH_OUTPUT: { key: 'HIGH_OUTPUT', label: 'High Output (>70 fL)', detail: 'Above 50–70 fL ideal range · strong ambient headroom' },
     };
 
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -1598,7 +1600,7 @@
         const lensHShiftPct = activeLens ? activeLens.hShiftPercent : projector.hShiftPercent;
 
         let activeThrowRatio, activeThrowMeters;
-        if (isCustomThrow || config.useCustomThrowOverride) {
+        if (isCustomThrow) {
           if (config.customThrowInputMode === 'DISTANCE') {
             activeThrowMeters = clamp(config.customThrowDistanceMeters, 0.3, 500.0);
             activeThrowRatio = activeThrowMeters / lensRefWidthMeters;
@@ -1631,13 +1633,13 @@
         const luminanceNits = (illuminanceLux * gain) / Math.PI;
         const luminanceFootLamberts = luminanceNits / NITS_PER_FOOT_LAMBERT;
 
-        const brightnessGrade = luminanceFootLamberts < 12.0
-          ? BRIGHTNESS_GRADES.LOW
-          : luminanceFootLamberts < 22.0
-            ? BRIGHTNESS_GRADES.CINEMA
-            : luminanceFootLamberts < 50.0
-              ? BRIGHTNESS_GRADES.LIVE_EVENT
-              : BRIGHTNESS_GRADES.HIGH_AMBIENT;
+        const brightnessGrade = luminanceFootLamberts < CRITICAL_LUMINANCE_FL
+          ? BRIGHTNESS_GRADES.CRITICAL_LOW
+          : luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL
+            ? BRIGHTNESS_GRADES.LOW
+            : luminanceFootLamberts <= IDEAL_MAX_LUMINANCE_FL
+              ? BRIGHTNESS_GRADES.IDEAL
+              : BRIGHTNESS_GRADES.HIGH_OUTPUT;
 
         const centerSpacingX = projImgW - hBlendWidthMeters;
         const centerSpacingY = projImgH - vBlendHeightMeters;
@@ -1773,10 +1775,15 @@
         if (verticalOverscanMeters > 0.05) {
           advisories.push({ severity: 'INFO', title: 'Vertical Overscan', detail: `Projected array height exceeds screen height by ${verticalOverscanMeters.toFixed(2)} m (${(verticalOverscanMeters / METERS_PER_FOOT).toFixed(1)} ft).` });
         }
-        if (luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL) {
+        if (luminanceFootLamberts < CRITICAL_LUMINANCE_FL) {
           const detail = config.stackingMode === 'SINGLE'
-            ? 'Below 50 fL recommended surface brightness. Consider higher-lumen projectors, double stacking / side converge, or higher screen gain.'
-            : `Below 50 fL recommended surface brightness even with ${(STACKING_META[config.stackingMode].label).toLowerCase()}. Consider higher-lumen projectors or higher screen gain.`;
+            ? 'Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal). Upgrade to higher-lumen projectors, double stack / side converge, or reduce screen size.'
+            : `Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal) even with ${(STACKING_META[config.stackingMode].label).toLowerCase()}. Upgrade to higher-lumen projectors, increase screen gain, or reduce screen size.`;
+          advisories.push({ severity: 'CRITICAL', title: `Critical Low Luminance (${luminanceFootLamberts.toFixed(1)} fL < 40 fL)`, detail });
+        } else if (luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL) {
+          const detail = config.stackingMode === 'SINGLE'
+            ? 'Low surface luminance (below the 50–70 fL ideal range). Consider higher-lumen projectors, double stacking / side converge, or higher screen gain.'
+            : `Low surface luminance (below the 50–70 fL ideal range) even with ${(STACKING_META[config.stackingMode].label).toLowerCase()}. Consider higher-lumen projectors or higher screen gain.`;
           advisories.push({ severity: 'WARNING', title: `Low Surface Luminance (${luminanceFootLamberts.toFixed(1)} fL < 50 fL)`, detail });
         }
         if (!advisories.length) {
@@ -2663,15 +2670,15 @@
                     <div class="picker-value">${esc(lens ? lens.model : 'Custom Throw Ratio')}</div>
                     <div class="picker-sub mono">${esc(lensRatioRangeLabel(lens))} · V ±${lens ? lens.vShiftPercent : proj.vShiftPercent}% · H ±${lens ? lens.hShiftPercent : proj.hShiftPercent}%</div>
                   </div>
-                  <span class="badge ${!result.isThrowWithinLensRange || nearLimit ? 'red' : 'cyan'}">${nearLimit ? 'Near Limit' : 'Lens'}</span>
+                  <span id="lens-badge" class="badge ${!result.isThrowWithinLensRange || nearLimit ? 'red' : 'cyan'}">${nearLimit ? 'Near Limit' : 'Lens'}</span>
                 </button>
               ` : ''}
 
               ${!isCustomThrow && !isFixed ? `
-                <div class="slider-block ${nearLimit ? 'limit-warn' : ''}">
+                <div id="sl-throw-block" class="slider-block ${nearLimit ? 'limit-warn' : ''}">
                   <div class="slider-top">
                     <span class="picker-label">Active Zoom Throw</span>
-                    <span class="mono" style="font-weight:700;color:${nearLimit ? 'var(--error)' : 'var(--primary)'}">
+                    <span id="sl-throw-readout" class="mono" style="font-weight:700;color:${nearLimit ? 'var(--error)' : 'var(--primary)'}">
                       ${UnitFormatter.formatRatio(result.activeThrowRatio)} · ${UnitFormatter.formatLength(result.activeThrowMeters, u)}
                     </span>
                   </div>
@@ -2680,18 +2687,11 @@
                     <span>Wide ${UnitFormatter.formatRatio(lens.minThrowRatio)} (${UnitFormatter.formatLengthCompact(result.minThrowMeters, u)})</span>
                     <span>Tele ${UnitFormatter.formatRatio(lens.maxThrowRatio)} (${UnitFormatter.formatLengthCompact(result.maxThrowMeters, u)})</span>
                   </div>
-                  ${nearLimit ? `<div style="font-size:11px;color:var(--error);margin-top:5px;font-weight:600">Within 15% of lens zoom stop — consider adjacent lens for mechanical headroom.</div>` : ''}
+                  <div id="sl-throw-warn" style="font-size:11px;color:var(--error);margin-top:5px;font-weight:600;display:${nearLimit ? 'block' : 'none'}">Within 15% of lens zoom stop — consider adjacent lens for mechanical headroom.</div>
                 </div>
               ` : ''}
 
-              ${!isCustomThrow ? `
-                <div class="toggle-row" style="margin-top:6px;padding-bottom:0">
-                  <span style="font-size:12px;color:var(--text-muted);font-weight:600">Manual Throw Distance / Ratio Override</span>
-                  <label class="switch"><input id="chk-override" type="checkbox" ${config.useCustomThrowOverride ? 'checked' : ''} /><span class="switch-track"></span></label>
-                </div>
-              ` : ''}
-
-              ${(isCustomThrow || config.useCustomThrowOverride) ? `
+              ${isCustomThrow ? `
                 <div style="margin-top:8px;padding:10px;border-radius:var(--radius-md);background:var(--card);border:1px solid var(--outline)">
                   <div class="segmented" style="margin-bottom:8px">
                     <button type="button" class="seg-btn ${config.customThrowInputMode === 'RATIO' ? 'active' : ''}" data-throw-mode="RATIO">Throw Ratio</button>
@@ -2860,7 +2860,7 @@
                 <canvas id="main-diagram" aria-label="Interactive projection CAD diagram"></canvas>
               </div>
               <div class="diagram-footer">
-                <span>Tap any projector zone or row below to highlight · ${isSideConverge ? 'Side Converge: coords reference avg L+R pair midpoint' : `FOV ${result.hFovDegrees.toFixed(1)}° H × ${result.vFovDegrees.toFixed(1)}° V`}</span>
+                <span id="diag-fov-note">Tap any projector zone or row below to highlight · ${isSideConverge ? 'Side Converge: coords reference avg L+R pair midpoint' : `FOV ${result.hFovDegrees.toFixed(1)}° H × ${result.vFovDegrees.toFixed(1)}° V`}</span>
                 <span class="mono">${result.compositeResWidth}×${result.compositeResHeight} px · ${result.pixelPitchMm.toFixed(2)} mm pitch (${result.pixelsPerInch.toFixed(1)} PPI)</span>
               </div>
             </div>
@@ -2869,17 +2869,17 @@
             <div class="telemetry-grid">
               <div class="metric-tile accent-cyan">
                 <div class="metric-label">Throw Distance</div>
-                <div class="metric-val">${UnitFormatter.formatLength(result.activeThrowMeters, u)}</div>
-                <div class="metric-sub mono">${UnitFormatter.formatRatio(result.activeThrowRatio)} · ${isCustomThrow ? 'Manual' : `${UnitFormatter.formatLengthCompact(result.minThrowMeters, u)}–${UnitFormatter.formatLengthCompact(result.maxThrowMeters, u)}`}</div>
+                <div id="tile-throw-val" class="metric-val">${UnitFormatter.formatLength(result.activeThrowMeters, u)}</div>
+                <div id="tile-throw-sub" class="metric-sub mono">${UnitFormatter.formatRatio(result.activeThrowRatio)} · ${isCustomThrow ? 'Manual' : `${UnitFormatter.formatLengthCompact(result.minThrowMeters, u)}–${UnitFormatter.formatLengthCompact(result.maxThrowMeters, u)}`}</div>
               </div>
               <div class="metric-tile accent-amber">
                 <div class="metric-label">Horizontal Blend</div>
                 <div class="metric-val">${config.cols > 1 ? UnitFormatter.formatPercent(result.hBlendPercent) : 'None'}</div>
                 <div class="metric-sub mono">${config.cols > 1 ? `${result.hBlendPixels} px · ${UnitFormatter.formatLength(result.hBlendWidthMeters, u)}` : `Single ${UnitFormatter.formatLength(result.projImageWidthMeters, u)} wide`}</div>
               </div>
-              <div class="metric-tile ${result.luminanceFootLamberts >= RECOMMENDED_LUMINANCE_FL ? 'accent-green' : 'accent-amber'}">
+              <div class="metric-tile ${result.luminanceFootLamberts < CRITICAL_LUMINANCE_FL ? 'accent-red' : result.luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL ? 'accent-amber' : 'accent-green'}">
                 <div class="metric-label">Surface Brightness</div>
-                <div class="metric-val">${UnitFormatter.formatLuminancePrimary(result, u)}</div>
+                <div class="metric-val" style="color:${result.luminanceFootLamberts < CRITICAL_LUMINANCE_FL ? 'var(--error)' : result.luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL ? 'var(--secondary)' : 'var(--nominal)'}">${UnitFormatter.formatLuminancePrimary(result, u)}</div>
                 <div class="metric-sub">${esc(result.brightnessGrade.label)} · ${result.illuminanceLux.toFixed(0)} lux</div>
               </div>
               <div class="metric-tile ${result.horizontalOvershootMeters > 0.01 ? 'accent-red' : 'accent-cyan'}">
@@ -2971,7 +2971,7 @@
                           <td class="mono">${esc(p.gridCode)}</td>
                           <td class="mono">${UnitFormatter.formatLength(p.centerXMeters, u)}</td>
                           <td class="mono">${UnitFormatter.formatCenterOffset(p.offsetFromCenterXMeters, u)}</td>
-                          <td class="mono">${UnitFormatter.formatLength(result.activeThrowMeters, u)}</td>
+                          <td class="mono" data-rig-throw>${UnitFormatter.formatLength(result.activeThrowMeters, u)}</td>
                           <td class="mono">${seams}</td>
                         </tr>
                       `;
@@ -3028,26 +3028,47 @@
 
       const slThrow = document.getElementById('sl-throw');
       if (slThrow) {
-        slThrow.addEventListener('input', () => {
+        const updateThrowLive = () => {
           config.activeThrowRatio = parseFloat(slThrow.value);
           config.customThrowRatio = config.activeThrowRatio;
           config.useCustomThrowOverride = false;
           recompute(false);
-          renderAll();
-        });
-      }
 
-      const chkOverride = document.getElementById('chk-override');
-      if (chkOverride) {
-        chkOverride.addEventListener('change', () => {
-          config.useCustomThrowOverride = chkOverride.checked;
-          if (chkOverride.checked) {
-            config.customThrowRatio = result.activeThrowRatio;
-            config.customThrowDistanceMeters = result.activeThrowMeters;
+          const lens = config.selectedLens;
+          const near = isLensNearThrowLimit(lens, result.activeThrowRatio);
+          const readout = document.getElementById('sl-throw-readout');
+          if (readout) {
+            readout.textContent = `${UnitFormatter.formatRatio(result.activeThrowRatio)} · ${UnitFormatter.formatLength(result.activeThrowMeters, u)}`;
+            readout.style.color = near ? 'var(--error)' : 'var(--primary)';
           }
-          recompute(false);
-          renderAll();
-        });
+          const block = document.getElementById('sl-throw-block');
+          if (block) block.classList.toggle('limit-warn', near);
+          const warnEl = document.getElementById('sl-throw-warn');
+          if (warnEl) warnEl.style.display = near ? 'block' : 'none';
+
+          const pickLensBtn = document.getElementById('btn-pick-lens');
+          if (pickLensBtn) pickLensBtn.classList.toggle('warn-border', !result.isThrowWithinLensRange || near);
+          const lensBadge = document.getElementById('lens-badge');
+          if (lensBadge) {
+            lensBadge.textContent = near ? 'Near Limit' : 'Lens';
+            lensBadge.classList.toggle('red', !result.isThrowWithinLensRange || near);
+            lensBadge.classList.toggle('cyan', result.isThrowWithinLensRange && !near);
+          }
+
+          const tv = document.getElementById('tile-throw-val');
+          if (tv) tv.textContent = UnitFormatter.formatLength(result.activeThrowMeters, u);
+          const ts = document.getElementById('tile-throw-sub');
+          if (ts) ts.textContent = `${UnitFormatter.formatRatio(result.activeThrowRatio)} · ${UnitFormatter.formatLengthCompact(result.minThrowMeters, u)}–${UnitFormatter.formatLengthCompact(result.maxThrowMeters, u)}`;
+          const fn = document.getElementById('diag-fov-note');
+          if (fn && config.stackingMode !== 'SIDE_CONVERGE') {
+            fn.textContent = `Tap any projector zone or row below to highlight · FOV ${result.hFovDegrees.toFixed(1)}° H × ${result.vFovDegrees.toFixed(1)}° V`;
+          }
+          const throwTxt = UnitFormatter.formatLength(result.activeThrowMeters, u);
+          document.querySelectorAll('[data-rig-throw]').forEach((td) => { td.textContent = throwTxt; });
+          drawActiveMainDiagram();
+        };
+        slThrow.addEventListener('input', updateThrowLive);
+        slThrow.addEventListener('change', () => { updateThrowLive(); renderAll(); });
       }
 
       document.querySelectorAll('[data-screen-preset]').forEach((btn) => {
@@ -3335,7 +3356,7 @@
         targetHOverlapPercent: st.targetHOverlapPercent ?? 30,
         targetVOverlapPercent: st.targetVOverlapPercent ?? 30,
         activeThrowRatio: st.activeThrowRatio ?? 1.5,
-        useCustomThrowOverride: !!st.useCustomThrowOverride,
+        useCustomThrowOverride: proj.isGeneric || !lens || !!lens.isCustomLens,
         customThrowInputMode: st.customThrowInputMode || 'RATIO',
         customThrowRatio: st.customThrowRatio ?? 1.5,
         customThrowDistanceMeters: st.customThrowDistanceMeters ?? 7.3152,

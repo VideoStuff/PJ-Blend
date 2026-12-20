@@ -16,7 +16,9 @@ object ProjectionEngine {
     const val INCHES_PER_METER = 39.37007874
     const val NITS_PER_FOOT_LAMBERT = 3.4262591
     const val SIDE_CONVERGE_CAGE_CLEARANCE_MM = 150.0
+    const val CRITICAL_LUMINANCE_FL = 40.0
     const val RECOMMENDED_LUMINANCE_FL = 50.0
+    const val IDEAL_MAX_LUMINANCE_FL = 70.0
 
     /**
      * Returns the minimum number of horizontal projector columns required to cover
@@ -232,10 +234,10 @@ object ProjectionEngine {
         val luminanceFootLamberts = luminanceNits / NITS_PER_FOOT_LAMBERT
 
         val brightnessGrade = when {
-            luminanceFootLamberts < 12.0 -> BrightnessGrade.LOW
-            luminanceFootLamberts < 22.0 -> BrightnessGrade.CINEMA
-            luminanceFootLamberts < 50.0 -> BrightnessGrade.LIVE_EVENT
-            else -> BrightnessGrade.HIGH_AMBIENT
+            luminanceFootLamberts < CRITICAL_LUMINANCE_FL -> BrightnessGrade.CRITICAL_LOW
+            luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL -> BrightnessGrade.LOW
+            luminanceFootLamberts <= IDEAL_MAX_LUMINANCE_FL -> BrightnessGrade.IDEAL
+            else -> BrightnessGrade.HIGH_OUTPUT
         }
 
         val centerSpacingX = projImgW - hBlendWidthMeters
@@ -598,11 +600,22 @@ object ProjectionEngine {
             )
         }
 
-        if (luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL) {
+        if (luminanceFootLamberts < CRITICAL_LUMINANCE_FL) {
             val detail = if (stackingMode == StackingMode.SINGLE) {
-                "Below 50 fL recommended surface brightness. Consider higher-lumen projectors, double stacking / side converge, or higher screen gain."
+                "Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal). Upgrade to higher-lumen projectors, double stack / side converge, or reduce screen size."
             } else {
-                "Below 50 fL recommended surface brightness even with ${stackingMode.label.lowercase()}. Consider higher-lumen projectors or higher screen gain."
+                "Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal) even with ${stackingMode.label.lowercase()}. Upgrade to higher-lumen projectors, increase screen gain, or reduce screen size."
+            }
+            list += EngineeringAdvisory(
+                severity = AdvisorySeverity.CRITICAL,
+                title = "Critical Low Luminance (${String.format("%.1f", luminanceFootLamberts)} fL < 40 fL)",
+                detail = detail,
+            )
+        } else if (luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL) {
+            val detail = if (stackingMode == StackingMode.SINGLE) {
+                "Low surface luminance (below the 50–70 fL ideal range). Consider higher-lumen projectors, double stacking / side converge, or higher screen gain."
+            } else {
+                "Low surface luminance (below the 50–70 fL ideal range) even with ${stackingMode.label.lowercase()}. Consider higher-lumen projectors or higher screen gain."
             }
             list += EngineeringAdvisory(
                 severity = AdvisorySeverity.WARNING,

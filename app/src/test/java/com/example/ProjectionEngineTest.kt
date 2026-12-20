@@ -2,6 +2,7 @@ package com.example
 
 import com.example.domain.AdvisorySeverity
 import com.example.domain.BlendMode
+import com.example.domain.BrightnessGrade
 import com.example.domain.DefaultCatalog
 import com.example.domain.HorizontalOvershootSide
 import com.example.domain.MeasurementUnit
@@ -926,10 +927,33 @@ class ProjectionEngineTest {
     }
 
     @Test
-    fun `surface brightness below 50 fL triggers warning advisory and 50 fL or above clears it`() {
+    fun `surface luminance tiers classify below 40 critical, 40 to 50 warning, 50 to 70 ideal, and above 70 high output`() {
         val lew10 = DefaultCatalog.panasonicRq25kLenses.first { it.model.contains("ET-D3LEW10") }
-        // 16x48 ft screen with single 20,000 lm RQ25K (~43.9 fL) -> below 50 fL must warn
-        val below50 = ProjectionEngine.calculate(
+
+        // 20x60 ft screen with single 20,000 lm RQ25K (~28.1 fL) -> <40 fL must be CRITICAL red
+        val below40 = ProjectionEngine.calculate(
+            ProjectionConfig(
+                screenWidthMeters = 18.288,
+                screenHeightMeters = 6.096,
+                projector = DefaultCatalog.panasonicRq25k.copy(resWidth = 1920, resHeight = 1080),
+                selectedLens = lew10,
+                cols = 2,
+                rows = 1,
+                stackingMode = StackingMode.SINGLE,
+                activeThrowRatio = 1.80,
+                useCustomThrowOverride = false,
+            )
+        )
+        assertTrue(below40.luminanceFootLamberts < 40.0)
+        assertEquals(BrightnessGrade.CRITICAL_LOW, below40.brightnessGrade)
+        assertTrue(
+            below40.advisories.any {
+                it.severity == AdvisorySeverity.CRITICAL && it.title.contains("40 fL")
+            }
+        )
+
+        // 16x48 ft screen with single 20,000 lm RQ25K (~43.9 fL) -> 40 to <50 fL must be WARNING yellow
+        val band40to50 = ProjectionEngine.calculate(
             ProjectionConfig(
                 screenWidthMeters = 14.6304,
                 screenHeightMeters = 4.8768,
@@ -942,15 +966,35 @@ class ProjectionEngineTest {
                 useCustomThrowOverride = false,
             )
         )
-        assertTrue(below50.luminanceFootLamberts in 25.0..49.9)
+        assertTrue(band40to50.luminanceFootLamberts >= 40.0 && band40to50.luminanceFootLamberts < 50.0)
+        assertEquals(BrightnessGrade.LOW, band40to50.brightnessGrade)
         assertTrue(
-            below50.advisories.any {
+            band40to50.advisories.any {
                 it.severity == AdvisorySeverity.WARNING && it.title.contains("50 fL")
             }
         )
+        assertFalse(band40to50.advisories.any { it.severity == AdvisorySeverity.CRITICAL && it.title.contains("Luminance") })
 
-        // 10x30 ft screen with Double Stack RQ25K (40,000 lm per zone -> well above 50 fL) -> no luminance warning
-        val above50 = ProjectionEngine.calculate(
+        // 14x42 ft screen with single 20,000 lm RQ25K (~57.4 fL) -> 50–70 fL is IDEAL with no warning
+        val ideal50to70 = ProjectionEngine.calculate(
+            ProjectionConfig(
+                screenWidthMeters = 12.8016,
+                screenHeightMeters = 4.2672,
+                projector = DefaultCatalog.panasonicRq25k.copy(resWidth = 1920, resHeight = 1080),
+                selectedLens = lew10,
+                cols = 2,
+                rows = 1,
+                stackingMode = StackingMode.SINGLE,
+                activeThrowRatio = 1.80,
+                useCustomThrowOverride = false,
+            )
+        )
+        assertTrue(ideal50to70.luminanceFootLamberts in 50.0..70.0)
+        assertEquals(BrightnessGrade.IDEAL, ideal50to70.brightnessGrade)
+        assertFalse(ideal50to70.advisories.any { it.title.contains("Luminance") })
+
+        // 10x30 ft screen with Double Stack RQ25K (>70 fL) -> HIGH_OUTPUT with no warning
+        val above70 = ProjectionEngine.calculate(
             ProjectionConfig(
                 screenWidthMeters = 9.144,
                 screenHeightMeters = 3.048,
@@ -963,7 +1007,8 @@ class ProjectionEngineTest {
                 useCustomThrowOverride = false,
             )
         )
-        assertTrue(above50.luminanceFootLamberts >= 50.0)
-        assertFalse(above50.advisories.any { it.title.contains("Luminance") })
+        assertTrue(above70.luminanceFootLamberts > 70.0)
+        assertEquals(BrightnessGrade.HIGH_OUTPUT, above70.brightnessGrade)
+        assertFalse(above70.advisories.any { it.title.contains("Luminance") })
     }
 }
