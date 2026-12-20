@@ -228,8 +228,9 @@ object ProjectionEngine {
         val hShiftTravelMeters = projImgW * (effHShiftPct / 100.0)
 
         val stackMultiplier = config.stackingMode.projectorsPerZone
+        val luminanceMultiplier = if (config.doubleStackLumens) stackMultiplier else 1
         val singleImageAreaSqM = (projImgW * projImgH).coerceAtLeast(0.01)
-        val illuminanceLux = (projector.ansiLumens.toDouble() * stackMultiplier) / singleImageAreaSqM
+        val illuminanceLux = (projector.ansiLumens.toDouble() * luminanceMultiplier) / singleImageAreaSqM
         val luminanceNits = (illuminanceLux * gain) / PI
         val luminanceFootLamberts = luminanceNits / NITS_PER_FOOT_LAMBERT
         val displayedLuminanceFl = (luminanceFootLamberts * 10.0).roundToInt() / 10.0
@@ -395,6 +396,7 @@ object ProjectionEngine {
             luminanceFootLamberts = luminanceFootLamberts,
             verticalOverscanMeters = verticalOverscanMeters,
             stackingMode = config.stackingMode,
+            doubleStackLumens = config.doubleStackLumens,
             hasSideConvergeShiftEstimate = hasSideConvergeShiftEstimate,
             sideConvergeRequiredHShiftMeters = sideConvergeRequiredHShiftMeters,
             sideConvergeRequiredHShiftPercent = sideConvergeRequiredHShiftPercent,
@@ -503,6 +505,7 @@ object ProjectionEngine {
         luminanceFootLamberts: Double,
         verticalOverscanMeters: Double,
         stackingMode: StackingMode,
+        doubleStackLumens: Boolean,
         hasSideConvergeShiftEstimate: Boolean,
         sideConvergeRequiredHShiftMeters: Double,
         sideConvergeRequiredHShiftPercent: Double,
@@ -603,10 +606,13 @@ object ProjectionEngine {
 
         val displayedLuminanceFl = (luminanceFootLamberts * 10.0).roundToInt() / 10.0
         if (displayedLuminanceFl < CRITICAL_LUMINANCE_FL) {
-            val detail = if (stackingMode == StackingMode.SINGLE) {
-                "Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal). Upgrade to higher-lumen projectors, double stack / side converge, or reduce screen size."
-            } else {
-                "Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal) even with ${stackingMode.label.lowercase()}. Upgrade to higher-lumen projectors, increase screen gain, or reduce screen size."
+            val detail = when {
+                stackingMode == StackingMode.SINGLE ->
+                    "Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal). Upgrade to higher-lumen projectors, double stack / side converge, or reduce screen size."
+                !doubleStackLumens ->
+                    "Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal) based on 1× single-projector lumens for redundancy. Enable 'Double Lumens' in Settings if stacking for brightness, or use higher-lumen projectors."
+                else ->
+                    "Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal) even with 2× ${stackingMode.label.lowercase()} lumens. Upgrade to higher-lumen projectors, increase screen gain, or reduce screen size."
             }
             list += EngineeringAdvisory(
                 severity = AdvisorySeverity.CRITICAL,
@@ -614,10 +620,13 @@ object ProjectionEngine {
                 detail = detail,
             )
         } else if (displayedLuminanceFl < RECOMMENDED_LUMINANCE_FL) {
-            val detail = if (stackingMode == StackingMode.SINGLE) {
-                "Low surface luminance (below the 50–70 fL ideal range). Consider higher-lumen projectors, double stacking / side converge, or higher screen gain."
-            } else {
-                "Low surface luminance (below the 50–70 fL ideal range) even with ${stackingMode.label.lowercase()}. Consider higher-lumen projectors or higher screen gain."
+            val detail = when {
+                stackingMode == StackingMode.SINGLE ->
+                    "Low surface luminance (below the 50–70 fL ideal range). Consider higher-lumen projectors, double stacking / side converge, or higher screen gain."
+                !doubleStackLumens ->
+                    "Low surface luminance (below the 50–70 fL ideal range) based on 1× single-projector lumens for redundancy. Enable 'Double Lumens' in Settings if stacking for brightness, or use higher-lumen projectors."
+                else ->
+                    "Low surface luminance (below the 50–70 fL ideal range) even with 2× ${stackingMode.label.lowercase()} lumens. Consider higher-lumen projectors or higher screen gain."
             }
             list += EngineeringAdvisory(
                 severity = AdvisorySeverity.WARNING,

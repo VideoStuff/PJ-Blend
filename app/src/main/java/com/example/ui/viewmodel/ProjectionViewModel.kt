@@ -115,6 +115,7 @@ class ProjectionViewModel(application: Application) : AndroidViewModel(applicati
             horizontalOvershootEnabled = settings.horizontalOvershootEnabled,
             horizontalOvershootSide = settings.horizontalOvershootSide,
             maxBlendPercent = settings.maxBlendPercent,
+            doubleStackLumens = settings.doubleStackLumens,
         )
         return base.copy(cols = ProjectionEngine.recommendedCols(base))
     }
@@ -314,6 +315,12 @@ class ProjectionViewModel(application: Application) : AndroidViewModel(applicati
         _selectedProjector.value = null
     }
 
+    fun updateDoubleStackLumens(enabled: Boolean) {
+        settingsRepository.saveDoubleStackLumens(enabled)
+        _settings.update { it.copy(doubleStackLumens = enabled) }
+        _config.update { cur -> cur.copy(doubleStackLumens = enabled) }
+    }
+
     fun resetSettingsToDefaults() {
         val reset = settingsRepository.resetDefaults()
         _settings.value = reset
@@ -332,10 +339,11 @@ class ProjectionViewModel(application: Application) : AndroidViewModel(applicati
                 horizontalOvershootEnabled = reset.horizontalOvershootEnabled,
                 horizontalOvershootSide = reset.horizontalOvershootSide,
                 maxBlendPercent = reset.maxBlendPercent,
+                doubleStackLumens = reset.doubleStackLumens,
             ).withRecommendedCols()
         }
         _selectedProjector.value = null
-        _statusMessage.value = "Settings reset to 1920×1080, 30% overlap & no overshoot"
+        _statusMessage.value = "Settings reset to defaults (1920×1080, 30% overlap, 1× redundant lumens)"
     }
 
     fun toggleBlendHatch() {

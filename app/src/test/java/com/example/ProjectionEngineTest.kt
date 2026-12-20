@@ -402,7 +402,7 @@ class ProjectionEngineTest {
     }
 
     @Test
-    fun `double stack and side converge double total projectors and per-zone brightness`() {
+    fun `double stack and side converge keep 1x single projector lumens by default and double lumens when enabled`() {
         val baseCfg = ProjectionConfig(
             screenWidthMeters = 9.144,
             screenHeightMeters = 3.048,
@@ -412,25 +412,39 @@ class ProjectionEngineTest {
             stackingMode = StackingMode.SINGLE,
         )
         val single = ProjectionEngine.calculate(baseCfg)
-        val doubleStack = ProjectionEngine.calculate(baseCfg.copy(stackingMode = StackingMode.DOUBLE_STACK))
-        val sideConverge = ProjectionEngine.calculate(baseCfg.copy(stackingMode = StackingMode.SIDE_CONVERGE))
+        val doubleStackRedundant = ProjectionEngine.calculate(baseCfg.copy(stackingMode = StackingMode.DOUBLE_STACK))
+        val sideConvergeRedundant = ProjectionEngine.calculate(baseCfg.copy(stackingMode = StackingMode.SIDE_CONVERGE))
+        val doubleStackDoubled = ProjectionEngine.calculate(
+            baseCfg.copy(stackingMode = StackingMode.DOUBLE_STACK, doubleStackLumens = true)
+        )
+        val sideConvergeDoubled = ProjectionEngine.calculate(
+            baseCfg.copy(stackingMode = StackingMode.SIDE_CONVERGE, doubleStackLumens = true)
+        )
 
+        // Total hardware count always doubles regardless of lumen toggle
         assertEquals(2, single.totalProjectors)
-        assertEquals(4, doubleStack.totalProjectors)
-        assertEquals(4, sideConverge.totalProjectors)
+        assertEquals(4, doubleStackRedundant.totalProjectors)
+        assertEquals(4, sideConvergeRedundant.totalProjectors)
+        assertEquals(4, doubleStackDoubled.totalProjectors)
+        assertEquals(4, sideConvergeDoubled.totalProjectors)
 
-        // Both 2x convergence modes exactly double illuminance, nits, and fL
-        assertEquals(single.illuminanceLux * 2.0, doubleStack.illuminanceLux, 0.01)
-        assertEquals(single.luminanceNits * 2.0, doubleStack.luminanceNits, 0.01)
-        assertEquals(single.luminanceFootLamberts * 2.0, doubleStack.luminanceFootLamberts, 0.01)
+        // Default (doubleStackLumens = false): 1x single-projector lumens for redundancy
+        assertEquals(single.illuminanceLux, doubleStackRedundant.illuminanceLux, 0.01)
+        assertEquals(single.luminanceNits, doubleStackRedundant.luminanceNits, 0.01)
+        assertEquals(single.luminanceFootLamberts, doubleStackRedundant.luminanceFootLamberts, 0.01)
+        assertEquals(single.luminanceFootLamberts, sideConvergeRedundant.luminanceFootLamberts, 0.01)
 
-        assertEquals(single.illuminanceLux * 2.0, sideConverge.illuminanceLux, 0.01)
-        assertEquals(single.luminanceNits * 2.0, sideConverge.luminanceNits, 0.01)
-        assertEquals(single.luminanceFootLamberts * 2.0, sideConverge.luminanceFootLamberts, 0.01)
+        // When enabled (doubleStackLumens = true): 2x brightness
+        assertEquals(single.illuminanceLux * 2.0, doubleStackDoubled.illuminanceLux, 0.01)
+        assertEquals(single.luminanceNits * 2.0, doubleStackDoubled.luminanceNits, 0.01)
+        assertEquals(single.luminanceFootLamberts * 2.0, doubleStackDoubled.luminanceFootLamberts, 0.01)
+        assertEquals(single.illuminanceLux * 2.0, sideConvergeDoubled.illuminanceLux, 0.01)
+        assertEquals(single.luminanceNits * 2.0, sideConvergeDoubled.luminanceNits, 0.01)
+        assertEquals(single.luminanceFootLamberts * 2.0, sideConvergeDoubled.luminanceFootLamberts, 0.01)
 
         // Blend geometry and lens center spacing remain identical
-        assertEquals(single.hBlendPercent, doubleStack.hBlendPercent, 0.001)
-        assertEquals(single.centerSpacingXMeters, sideConverge.centerSpacingXMeters, 0.001)
+        assertEquals(single.hBlendPercent, doubleStackRedundant.hBlendPercent, 0.001)
+        assertEquals(single.centerSpacingXMeters, sideConvergeRedundant.centerSpacingXMeters, 0.001)
     }
 
     @Test
@@ -1011,7 +1025,7 @@ class ProjectionEngineTest {
         assertEquals(BrightnessGrade.IDEAL, ideal50to70.brightnessGrade)
         assertFalse(ideal50to70.advisories.any { it.title.contains("Luminance") })
 
-        // 10x30 ft screen with Double Stack RQ25K (>70 fL) -> HIGH_OUTPUT with no warning
+        // 10x30 ft screen with Double Stack RQ25K + doubled lumens (>70 fL) -> HIGH_OUTPUT with no warning
         val above70 = ProjectionEngine.calculate(
             ProjectionConfig(
                 screenWidthMeters = 9.144,
@@ -1021,6 +1035,7 @@ class ProjectionEngineTest {
                 cols = 2,
                 rows = 1,
                 stackingMode = StackingMode.DOUBLE_STACK,
+                doubleStackLumens = true,
                 activeThrowRatio = 1.80,
                 useCustomThrowOverride = false,
             )

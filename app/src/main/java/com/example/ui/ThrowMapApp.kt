@@ -494,6 +494,7 @@ fun ThrowMapApp(
                 onToggleHorizontalOvershoot = viewModel::updateHorizontalOvershootEnabled,
                 onSelectHorizontalOvershootSide = viewModel::updateHorizontalOvershootSide,
                 onUpdateMaxBlend = viewModel::updateMaxBlendSetting,
+                onToggleDoubleStackLumens = viewModel::updateDoubleStackLumens,
                 onSelectUnit = viewModel::setUnit,
                 onSelectDarkTheme = viewModel::setDarkTheme,
                 onResetDefaults = viewModel::resetSettingsToDefaults,
@@ -512,6 +513,7 @@ private fun SettingsBottomSheet(
     onToggleHorizontalOvershoot: (Boolean) -> Unit,
     onSelectHorizontalOvershootSide: (HorizontalOvershootSide) -> Unit,
     onUpdateMaxBlend: (Double) -> Unit,
+    onToggleDoubleStackLumens: (Boolean) -> Unit,
     onSelectUnit: (MeasurementUnit) -> Unit,
     onSelectDarkTheme: (Boolean) -> Unit,
     onResetDefaults: () -> Unit,
@@ -796,6 +798,47 @@ private fun SettingsBottomSheet(
                             )
                         }
                     }
+                }
+            }
+
+            HorizontalDivider(color = cs.outlineVariant)
+
+            // Redundant / Stacked Lumens
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "REDUNDANT / STACKED LUMENS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Double Lumens When Stacked / Side-by-Side",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            text = if (settings.doubleStackLumens) {
+                                "ON — Doubles per-zone lumens (2×) for brightness stacking."
+                            } else {
+                                "OFF (Default) — Calculates 1× single-projector lumens only, keeping the second unit as hot-backup redundancy."
+                            },
+                            style = TelemetryCaptionStyle,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.doubleStackLumens,
+                        onCheckedChange = onToggleDoubleStackLumens,
+                        modifier = Modifier.testTag("settings_double_stack_lumens_switch"),
+                    )
                 }
             }
 

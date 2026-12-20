@@ -215,6 +215,7 @@ data class ProjectionConfig(
     val cols: Int = 2,
     val rows: Int = 1,
     val stackingMode: StackingMode = StackingMode.SINGLE,
+    val doubleStackLumens: Boolean = false,
     val blendMode: BlendMode = BlendMode.AUTO_FIT,
     val targetHOverlapPercent: Double = 30.0,
     val targetVOverlapPercent: Double = 30.0,

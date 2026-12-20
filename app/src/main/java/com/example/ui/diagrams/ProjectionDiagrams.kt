@@ -1148,33 +1148,24 @@ private fun SideElevationConeCanvas(
         val availW = (size.width - padLeft - padRight).coerceAtLeast(40f)
         val availH = (size.height - padTop - padBottom).coerceAtLeast(40f)
 
-        val screenBottomM = config.screenBottomElevationMeters.coerceAtLeast(0.0)
-        val screenTopM = screenBottomM + config.screenHeightMeters
-        val mountM = config.mountHeightMeters.coerceAtLeast(0.5)
-        val maxHeightM = max(max(screenTopM, mountM), result.projectedTotalHeightMeters + screenBottomM) * 1.15
+        val screenH = config.screenHeightMeters.coerceAtLeast(0.5)
+        val spanH = max(screenH, result.projectedTotalHeightMeters) * 1.28
         val throwM = result.activeThrowMeters.coerceAtLeast(0.5)
 
-        val scale = min(availW / throwM.toFloat(), availH / maxHeightM.toFloat())
-        val floorY = size.height - padBottom
+        val scale = min(availW / throwM.toFloat(), availH / spanH.toFloat())
+        val midY = padTop + availH / 2f
         val projX = padLeft + (availW - throwM.toFloat() * scale) / 2f
         val screenX = projX + throwM.toFloat() * scale
 
-        fun yAtElevation(metersAboveFloor: Double): Float = floorY - metersAboveFloor.toFloat() * scale
+        fun yFromCenter(metersFromCenter: Double): Float = midY - metersFromCenter.toFloat() * scale
 
-        drawLine(
-            color = colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-            start = Offset(padLeft * 0.4f, floorY),
-            end = Offset(size.width - padRight * 0.4f, floorY),
-            strokeWidth = 1.5.dp.toPx(),
-        )
-
-        val screenTopY = yAtElevation(screenTopM)
-        val screenBotY = yAtElevation(screenBottomM)
-        val mountY = yAtElevation(mountM)
+        val screenTopY = yFromCenter(screenH / 2.0)
+        val screenBotY = yFromCenter(-screenH / 2.0)
+        val centerY = midY
 
         val shiftHalfPx = result.vShiftTravelMeters.toFloat() * scale
-        val shiftTopY = (mountY - shiftHalfPx).coerceAtLeast(padTop * 0.6f)
-        val shiftBotY = (mountY + shiftHalfPx).coerceAtMost(floorY)
+        val shiftTopY = (centerY - shiftHalfPx).coerceAtLeast(padTop * 0.6f)
+        val shiftBotY = (centerY + shiftHalfPx).coerceAtMost(size.height - padBottom * 0.7f)
         drawLine(
             color = studioColors.nominal.copy(alpha = 0.7f),
             start = Offset(projX - 10.dp.toPx(), shiftTopY),
@@ -1186,12 +1177,12 @@ private fun SideElevationConeCanvas(
         val distinctRows = result.rigPoints.filter { it.col == 0 }
         distinctRows.forEachIndexed { rIdx, rig ->
             val chColor = ProjectorChannelColors[rIdx % ProjectorChannelColors.size]
-            val rowTopY = yAtElevation(screenBottomM + rig.topFromBottomMeters)
-            val rowBotY = yAtElevation(screenBottomM + rig.bottomFromBottomMeters)
+            val rowTopY = yFromCenter(rig.topFromBottomMeters - screenH / 2.0)
+            val rowBotY = yFromCenter(rig.bottomFromBottomMeters - screenH / 2.0)
             val rowMountY = if (distinctRows.size == 1) {
-                mountY
+                centerY
             } else {
-                yAtElevation(screenBottomM + rig.centerYMeters)
+                yFromCenter(rig.centerYMeters - screenH / 2.0)
             }
 
             val conePath = Path().apply {
@@ -1202,6 +1193,15 @@ private fun SideElevationConeCanvas(
             }
             drawPath(conePath, color = chColor.copy(alpha = 0.16f))
             drawPath(conePath, color = chColor.copy(alpha = 0.75f), style = Stroke(width = 1.2.dp.toPx()))
+
+            // Dashed horizontal optical centerline straight to screen center
+            drawLine(
+                color = studioColors.blendAccent.copy(alpha = 0.65f),
+                start = Offset(projX, rowMountY),
+                end = Offset(screenX, rowMountY),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f)),
+            )
 
             val bodyW = 16.dp.toPx()
             val bodyH = 10.dp.toPx()
@@ -1233,9 +1233,10 @@ private fun SideElevationConeCanvas(
             strokeWidth = 4.dp.toPx(),
         )
 
+        val dimLineY = size.height - 16.dp.toPx()
         drawDimensionLine(
-            start = Offset(projX, floorY + 14.dp.toPx()),
-            end = Offset(screenX, floorY + 14.dp.toPx()),
+            start = Offset(projX, dimLineY),
+            end = Offset(screenX, dimLineY),
             label = "Throw ${UnitFormatter.formatLength(result.activeThrowMeters, unit, 1)} · VFOV ${String.format(Locale.US, "%.1f°", result.vFovDegrees)}",
             lineColor = colorScheme.primary,
             textColor = colorScheme.onSurface,
@@ -1259,7 +1260,7 @@ private fun SideElevationConeCanvas(
         val lensCap = if (result.hasLensSpecs) "+${UnitFormatter.formatSmallLength(result.lensProtrusionMm, unit)}" else "--"
         val weightCap = if (result.hasCompleteRiggedWeight) "${UnitFormatter.formatWeightCompact(result.singleUnitRiggedWeightKg, unit)}/ea" else "--"
         drawContext.canvas.nativeCanvas.drawText(
-            "V-SHIFT ±${UnitFormatter.formatLengthCompact(result.vShiftTravelMeters, unit)} · LENS $lensCap · $weightCap",
+            "CENTER-AXIS · V-SHIFT ±${UnitFormatter.formatLengthCompact(result.vShiftTravelMeters, unit)} · LENS $lensCap · $weightCap",
             padLeft * 0.4f,
             padTop - 10.dp.toPx(),
             captionPaint,

@@ -755,10 +755,15 @@ private fun TelemetryGridSection(uiState: ThrowMapUiState) {
                 accentColor = cs.primary,
                 modifier = Modifier.weight(1f),
             )
+            val lumBasisTag = when {
+                uiState.config.stackingMode == StackingMode.SINGLE -> ""
+                uiState.config.doubleStackLumens -> " · 2× stacked"
+                else -> " · 1× single"
+            }
             TelemetryMetricTile(
                 label = "Luminance",
                 value = UnitFormatter.formatLuminancePrimary(result, unit),
-                subtitle = String.format(Locale.US, "%.0f nits · %.0f lux", result.luminanceNits, result.illuminanceLux),
+                subtitle = String.format(Locale.US, "%.0f nits%s", result.luminanceNits, lumBasisTag),
                 accentColor = when (result.brightnessGrade) {
                     BrightnessGrade.CRITICAL_LOW -> cs.error
                     BrightnessGrade.LOW -> studioColors.blendAccent
@@ -937,11 +942,16 @@ private fun ArrayBlendingSection(
                     testTagPrefix = "stacking_mode_toggle",
                 )
                 if (cfg.stackingMode != StackingMode.SINGLE) {
+                    val lumenNote = if (cfg.doubleStackLumens) {
+                        "2× doubled lumens"
+                    } else {
+                        "1× single-projector lumens only (redundancy; toggle 2× in Settings)"
+                    }
                     Text(
                         text = if (cfg.stackingMode == StackingMode.DOUBLE_STACK) {
-                            "2× vertical stack per zone · 2× brightness · Align via V-shift on same CL"
+                            "2× vertical stack per zone · $lumenNote · Align via V-shift on same CL"
                         } else {
-                            "2× side-by-side per zone · 2× brightness · Horizontal distances measure the average lens position (midpoint) of each L+R pair"
+                            "2× side-by-side per zone · $lumenNote · Horizontal distances measure the average lens midpoint of each L+R pair"
                         },
                         style = TelemetryCaptionStyle,
                         color = cs.primary,
@@ -1657,14 +1667,26 @@ private fun BrightnessPhotometricsSection(
             SpecKeyValueRow("Luminance (SI Nits)", String.format(Locale.US, "%.0f cd/m²", res.luminanceNits))
             SpecKeyValueRow("Surface Illuminance", String.format(Locale.US, "%.0f lux", res.illuminanceLux))
             if (cfg.stackingMode != StackingMode.SINGLE) {
-                SpecKeyValueRow(
-                    label = "Per-Zone Converged",
-                    value = "${UnitFormatter.formatLumens(cfg.projector.ansiLumens * cfg.stackingMode.projectorsPerZone)} (${cfg.stackingMode.shortLabel})",
-                    valueColor = studioColors.nominal,
-                )
+                if (cfg.doubleStackLumens) {
+                    SpecKeyValueRow(
+                        label = "Per-Zone Converged (2×)",
+                        value = "${UnitFormatter.formatLumens(cfg.projector.ansiLumens * cfg.stackingMode.projectorsPerZone)} (${cfg.stackingMode.shortLabel})",
+                        valueColor = studioColors.nominal,
+                    )
+                } else {
+                    SpecKeyValueRow(
+                        label = "Luminance Basis",
+                        value = "${UnitFormatter.formatLumens(cfg.projector.ansiLumens)} (1× single projector only)",
+                        valueColor = cs.onSurfaceVariant,
+                    )
+                }
             }
             Text(
-                text = "Venue Classification: ${res.brightnessGrade.label} — ${res.brightnessGrade.detail}",
+                text = if (cfg.stackingMode != StackingMode.SINGLE && !cfg.doubleStackLumens) {
+                    "Venue Classification: ${res.brightnessGrade.label} — ${res.brightnessGrade.detail} (calculated at 1× single-projector lumens for redundancy)."
+                } else {
+                    "Venue Classification: ${res.brightnessGrade.label} — ${res.brightnessGrade.detail}"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
             )

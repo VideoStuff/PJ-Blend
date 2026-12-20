@@ -288,9 +288,15 @@ object PdfReportGenerator {
             rows = buildList {
                 add("Per-Projector Output" to UnitFormatter.formatLumens(config.projector.ansiLumens))
                 if (config.stackingMode != StackingMode.SINGLE) {
-                    add(
-                        "Per-Zone Converged" to "${UnitFormatter.formatLumens(config.projector.ansiLumens * config.stackingMode.projectorsPerZone)} (${config.stackingMode.shortLabel})"
-                    )
+                    if (config.doubleStackLumens) {
+                        add(
+                            "Per-Zone Converged (2×)" to "${UnitFormatter.formatLumens(config.projector.ansiLumens * config.stackingMode.projectorsPerZone)} (${config.stackingMode.shortLabel})"
+                        )
+                    } else {
+                        add(
+                            "Luminance Basis" to "1× Single Projector Only (Redundant Backup)"
+                        )
+                    }
                 }
                 add("Surface Illuminance" to String.format(Locale.US, "%.0f lux", result.illuminanceLux))
                 add("Surface Luminance (SI)" to String.format(Locale.US, "%.1f cd/m² (nits)", result.luminanceNits))
@@ -1119,32 +1125,29 @@ object PdfReportGenerator {
         val padL = 24f
         val padR = 36f
         val padT = 24f
-        val padB = 26f
+        val padB = 22f
         val availW = box.width() - padL - padR
         val availH = box.height() - padT - padB
 
-        val screenBottomM = config.screenBottomElevationMeters.coerceAtLeast(0.0)
-        val screenTopM = screenBottomM + config.screenHeightMeters
-        val mountM = config.mountHeightMeters.coerceAtLeast(0.5)
-        val maxH = max(max(screenTopM, mountM), result.projectedTotalHeightMeters + screenBottomM) * 1.15
+        val screenH = config.screenHeightMeters.coerceAtLeast(0.5)
+        val spanH = max(screenH, result.projectedTotalHeightMeters) * 1.28
         val throwM = result.activeThrowMeters.coerceAtLeast(0.5)
 
-        val scale = min(availW / throwM.toFloat(), availH / maxH.toFloat())
-        val floorY = box.bottom - padB
+        val scale = min(availW / throwM.toFloat(), availH / spanH.toFloat())
+        val midY = box.top + padT + availH / 2f
         val projX = box.left + padL + (availW - throwM.toFloat() * scale) / 2f
         val screenX = projX + throwM.toFloat() * scale
 
-        fun yAt(m: Double) = floorY - m.toFloat() * scale
+        fun yFromCenter(mFromCenter: Double) = midY - mFromCenter.toFloat() * scale
 
-        canvas.drawLine(box.left + 12f, floorY, box.right - 12f, floorY, Paint().apply { color = colorMuted; strokeWidth = 1f })
-
-        val mountY = yAt(mountM)
+        val screenTopY = yFromCenter(screenH / 2.0)
+        val screenBotY = yFromCenter(-screenH / 2.0)
         val shiftHalfPx = result.vShiftTravelMeters.toFloat() * scale
         canvas.drawLine(
             projX - 8f,
-            (mountY - shiftHalfPx).coerceAtLeast(box.top + 14f),
+            (midY - shiftHalfPx).coerceAtLeast(box.top + 16f),
             projX - 8f,
-            (mountY + shiftHalfPx).coerceAtMost(floorY),
+            (midY + shiftHalfPx).coerceAtMost(box.bottom - 18f),
             Paint().apply {
                 color = colorEmerald
                 strokeWidth = 1.4f
@@ -1155,9 +1158,9 @@ object PdfReportGenerator {
         val distinctRows = result.rigPoints.filter { it.col == 0 }
         distinctRows.forEachIndexed { idx, rig ->
             val ch = channelColors[idx % channelColors.size]
-            val rTopY = yAt(screenBottomM + rig.topFromBottomMeters)
-            val rBotY = yAt(screenBottomM + rig.bottomFromBottomMeters)
-            val rMountY = if (distinctRows.size == 1) mountY else yAt(screenBottomM + rig.centerYMeters)
+            val rTopY = yFromCenter(rig.topFromBottomMeters - screenH / 2.0)
+            val rBotY = yFromCenter(rig.bottomFromBottomMeters - screenH / 2.0)
+            val rMountY = if (distinctRows.size == 1) midY else yFromCenter(rig.centerYMeters - screenH / 2.0)
 
             val cone = Path().apply {
                 moveTo(projX, rMountY)
@@ -1168,6 +1171,18 @@ object PdfReportGenerator {
             canvas.drawPath(cone, Paint().apply { color = Color.argb(28, Color.red(ch), Color.green(ch), Color.blue(ch)) })
             canvas.drawPath(cone, Paint().apply { color = ch; style = Paint.Style.STROKE; strokeWidth = 0.9f })
 
+            canvas.drawLine(
+                projX,
+                rMountY,
+                screenX,
+                rMountY,
+                Paint().apply {
+                    color = colorAmber
+                    strokeWidth = 0.8f
+                    pathEffect = DashPathEffect(floatArrayOf(3f, 3f), 0f)
+                },
+            )
+
             val pBox = RectF(projX - 6f, rMountY - 4f, projX + 6f, rMountY + 4f)
             canvas.drawRect(pBox, Paint().apply { color = Color.WHITE })
             canvas.drawRect(pBox, Paint().apply { color = ch; style = Paint.Style.STROKE; strokeWidth = 1.1f })
@@ -1176,12 +1191,12 @@ object PdfReportGenerator {
             canvas.drawRect(barrel, Paint().apply { color = ch })
         }
 
-        canvas.drawLine(screenX, yAt(screenTopM), screenX, yAt(screenBottomM), Paint().apply {
+        canvas.drawLine(screenX, screenTopY, screenX, screenBotY, Paint().apply {
             color = colorCyan
             strokeWidth = 3f
         })
 
-        drawPdfDimV(canvas, screenX + 14f, yAt(screenTopM), yAt(screenBottomM), UnitFormatter.formatLengthCompact(config.screenHeightMeters, unit))
+        drawPdfDimV(canvas, screenX + 14f, screenTopY, screenBotY, UnitFormatter.formatLengthCompact(config.screenHeightMeters, unit))
 
         val capP = Paint().apply {
             isAntiAlias = true
@@ -1193,7 +1208,7 @@ object PdfReportGenerator {
         val weightCap = if (result.hasCompleteRiggedWeight) UnitFormatter.formatWeightCompact(result.singleUnitRiggedWeightKg, unit) else "--"
         val lensCap = if (result.hasLensSpecs) "+${UnitFormatter.formatSmallLength(result.lensProtrusionMm, unit)}" else "--"
         canvas.drawText(
-            "VFOV ${String.format(Locale.US, "%.1f°", result.vFovDegrees)} · V-SHIFT ±${UnitFormatter.formatLengthCompact(result.vShiftTravelMeters, unit)} · $weightCap",
+            "CENTER-AXIS · VFOV ${String.format(Locale.US, "%.1f°", result.vFovDegrees)} · V-SHIFT ±${UnitFormatter.formatLengthCompact(result.vShiftTravelMeters, unit)} · $weightCap",
             box.centerX(),
             box.top + 13f,
             capP,
@@ -1201,7 +1216,7 @@ object PdfReportGenerator {
         canvas.drawText(
             "THROW ${UnitFormatter.formatLengthCompact(result.activeThrowMeters, unit)} · LENS $lensCap",
             (projX + screenX) / 2f,
-            floorY + 13f,
+            box.bottom - 7f,
             capP,
         )
     }
