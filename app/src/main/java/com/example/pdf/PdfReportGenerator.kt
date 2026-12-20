@@ -15,6 +15,7 @@ import android.os.ParcelFileDescriptor
 import com.example.domain.AdvisorySeverity
 import com.example.domain.MeasurementUnit
 import com.example.domain.ProjectionConfig
+import com.example.domain.ProjectionEngine
 import com.example.domain.ProjectionResult
 import com.example.domain.StackingMode
 import com.example.domain.UnitFormatter
@@ -161,7 +162,7 @@ object PdfReportGenerator {
             "LUMINANCE",
             "${String.format(Locale.US, "%.1f", result.luminanceFootLamberts)} fL",
             "${String.format(Locale.US, "%.0f", result.luminanceNits)} nits · ${result.brightnessGrade.label.substringBefore(" (")}",
-            if (result.luminanceFootLamberts >= 12.0) colorEmerald else colorAmber,
+            if (result.luminanceFootLamberts >= ProjectionEngine.RECOMMENDED_LUMINANCE_FL) colorEmerald else colorAmber,
         )
 
         y += kpiH + 16f

@@ -40,10 +40,10 @@ enum class HorizontalOvershootSide(
 }
 
 enum class BrightnessGrade(val label: String, val detail: String) {
-    LOW("Low (<12 fL)", "Darkroom / pitch-black only"),
-    CINEMA("Cinema (12–22 fL)", "Darkened theater or museum"),
-    LIVE_EVENT("Live Event (22–50 fL)", "Controlled stage & ballroom lighting"),
-    HIGH_AMBIENT("High Ambient (50+ fL)", "Bright expo halls & daylight fill"),
+    LOW("Low (<12 fL)", "Below 50 fL target · darkroom / pitch-black only"),
+    CINEMA("Cinema (12–22 fL)", "Below 50 fL target · darkened theater or museum"),
+    LIVE_EVENT("Moderate (22–50 fL)", "Below 50 fL target · controlled lighting only"),
+    HIGH_AMBIENT("Recommended (50+ fL)", "Meets 50+ fL target · live events & ambient light"),
 }
 
 enum class AdvisorySeverity {

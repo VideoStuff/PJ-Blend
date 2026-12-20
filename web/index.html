@@ -1068,6 +1068,7 @@
     const KG_TO_LBS = 2.20462262;
     const MM_PER_INCH = 25.4;
     const SIDE_CONVERGE_CAGE_CLEARANCE_MM = 150.0;
+    const RECOMMENDED_LUMINANCE_FL = 50.0;
 
     const CHANNEL_COLORS_DARK = ['#22D3EE','#38BDF8','#818CF8','#34D399','#A78BFA','#2DD4BF','#60A5FA','#4ADE80'];
     const CHANNEL_COLORS_LIGHT = ['#0284C7','#2563EB','#4F46E5','#059669','#7C3AED','#0D9488','#0369A1','#16A34A'];
@@ -1085,10 +1086,10 @@
     };
 
     const BRIGHTNESS_GRADES = {
-      LOW: { key: 'LOW', label: 'Low (<12 fL)', detail: 'Darkroom / pitch-black only' },
-      CINEMA: { key: 'CINEMA', label: 'Cinema (12–22 fL)', detail: 'Darkened theater or museum' },
-      LIVE_EVENT: { key: 'LIVE_EVENT', label: 'Live Event (22–50 fL)', detail: 'Controlled stage & ballroom lighting' },
-      HIGH_AMBIENT: { key: 'HIGH_AMBIENT', label: 'High Ambient (50+ fL)', detail: 'Bright expo halls & daylight fill' },
+      LOW: { key: 'LOW', label: 'Low (<12 fL)', detail: 'Below 50 fL target · darkroom / pitch-black only' },
+      CINEMA: { key: 'CINEMA', label: 'Cinema (12–22 fL)', detail: 'Below 50 fL target · darkened theater or museum' },
+      LIVE_EVENT: { key: 'LIVE_EVENT', label: 'Moderate (22–50 fL)', detail: 'Below 50 fL target · controlled lighting only' },
+      HIGH_AMBIENT: { key: 'HIGH_AMBIENT', label: 'Recommended (50+ fL)', detail: 'Meets 50+ fL target · live events & ambient light' },
     };
 
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -1772,11 +1773,11 @@
         if (verticalOverscanMeters > 0.05) {
           advisories.push({ severity: 'INFO', title: 'Vertical Overscan', detail: `Projected array height exceeds screen height by ${verticalOverscanMeters.toFixed(2)} m (${(verticalOverscanMeters / METERS_PER_FOOT).toFixed(1)} ft).` });
         }
-        if (luminanceFootLamberts < 12.0) {
+        if (luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL) {
           const detail = config.stackingMode === 'SINGLE'
-            ? 'Below 12 fL cinema floor. Consider higher-lumen projectors, double stacking / side converge, or higher screen gain.'
-            : `Below 12 fL cinema floor even with ${(STACKING_META[config.stackingMode].label).toLowerCase()}. Consider higher-lumen projectors or higher screen gain.`;
-          advisories.push({ severity: 'WARNING', title: `Low Surface Luminance (${luminanceFootLamberts.toFixed(1)} fL)`, detail });
+            ? 'Below 50 fL recommended surface brightness. Consider higher-lumen projectors, double stacking / side converge, or higher screen gain.'
+            : `Below 50 fL recommended surface brightness even with ${(STACKING_META[config.stackingMode].label).toLowerCase()}. Consider higher-lumen projectors or higher screen gain.`;
+          advisories.push({ severity: 'WARNING', title: `Low Surface Luminance (${luminanceFootLamberts.toFixed(1)} fL < 50 fL)`, detail });
         }
         if (!advisories.length) {
           advisories.push({ severity: 'NOMINAL', title: 'Optical Geometry Nominal', detail: 'Blend margins, lens throw window, and surface luminance are within professional AV tolerances.' });
@@ -2609,22 +2610,6 @@
                   <button type="button" class="chip ${screenPresetMatch && screenPresetMatch.id === s.id ? 'active' : ''}" data-screen-preset="${esc(s.id)}">${esc(s.name)}</button>
                 `).join('')}
               </div>
-              <div class="field-row" style="margin-top:10px">
-                <div class="field">
-                  <label for="in-trim">Screen Trim (Bottom)</label>
-                  <div class="input-wrap">
-                    <input id="in-trim" class="mono" type="number" step="0.5" min="0" value="${UnitFormatter.formatLengthNumber(config.screenBottomElevationMeters, u, 2)}" />
-                    <span class="input-suffix">${uLbl}</span>
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="in-mount">Lens Height</label>
-                  <div class="input-wrap">
-                    <input id="in-mount" class="mono" type="number" step="0.5" min="0.5" value="${UnitFormatter.formatLengthNumber(config.mountHeightMeters, u, 2)}" />
-                    <span class="input-suffix">${uLbl}</span>
-                  </div>
-                </div>
-              </div>
             </div>
 
             <!-- Projector & Optics Card -->
@@ -2892,7 +2877,7 @@
                 <div class="metric-val">${config.cols > 1 ? UnitFormatter.formatPercent(result.hBlendPercent) : 'None'}</div>
                 <div class="metric-sub mono">${config.cols > 1 ? `${result.hBlendPixels} px · ${UnitFormatter.formatLength(result.hBlendWidthMeters, u)}` : `Single ${UnitFormatter.formatLength(result.projImageWidthMeters, u)} wide`}</div>
               </div>
-              <div class="metric-tile accent-green">
+              <div class="metric-tile ${result.luminanceFootLamberts >= RECOMMENDED_LUMINANCE_FL ? 'accent-green' : 'accent-amber'}">
                 <div class="metric-label">Surface Brightness</div>
                 <div class="metric-val">${UnitFormatter.formatLuminancePrimary(result, u)}</div>
                 <div class="metric-sub">${esc(result.brightnessGrade.label)} · ${result.illuminanceLux.toFixed(0)} lux</div>
@@ -3035,8 +3020,6 @@
       bindNum('in-scr-w', (v) => { config.screenWidthMeters = clamp(UnitFormatter.displayToMeters(v, u), 0.5, 200); recompute(true); renderAll(); });
       bindNum('in-scr-h', (v) => { config.screenHeightMeters = clamp(UnitFormatter.displayToMeters(v, u), 0.5, 100); recompute(true); renderAll(); });
       bindNum('in-gain', (v) => { config.screenGain = clamp(v, 0.2, 4.0); recompute(false); renderAll(); });
-      bindNum('in-trim', (v) => { config.screenBottomElevationMeters = clamp(UnitFormatter.displayToMeters(v, u), 0, 20); recompute(false); renderAll(); });
-      bindNum('in-mount', (v) => { config.mountHeightMeters = clamp(UnitFormatter.displayToMeters(v, u), 0.3, 40); recompute(false); renderAll(); });
       bindNum('in-gen-lm', (v) => { config.projector = { ...config.projector, ansiLumens: clamp(Math.round(v), 500, 100000) }; recompute(false); renderAll(); });
       bindNum('in-custom-tr', (v) => { config.customThrowRatio = clamp(v, 0.15, 20); config.activeThrowRatio = config.customThrowRatio; recompute(false); renderAll(); });
       bindNum('in-custom-td', (v) => { config.customThrowDistanceMeters = clamp(UnitFormatter.displayToMeters(v, u), 0.3, 500); recompute(false); renderAll(); });

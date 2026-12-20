@@ -16,6 +16,7 @@ object ProjectionEngine {
     const val INCHES_PER_METER = 39.37007874
     const val NITS_PER_FOOT_LAMBERT = 3.4262591
     const val SIDE_CONVERGE_CAGE_CLEARANCE_MM = 150.0
+    const val RECOMMENDED_LUMINANCE_FL = 50.0
 
     /**
      * Returns the minimum number of horizontal projector columns required to cover
@@ -597,15 +598,15 @@ object ProjectionEngine {
             )
         }
 
-        if (luminanceFootLamberts < 12.0) {
+        if (luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL) {
             val detail = if (stackingMode == StackingMode.SINGLE) {
-                "Below 12 fL cinema floor. Consider higher-lumen projectors, double stacking / side converge, or higher screen gain."
+                "Below 50 fL recommended surface brightness. Consider higher-lumen projectors, double stacking / side converge, or higher screen gain."
             } else {
-                "Below 12 fL cinema floor even with ${stackingMode.label.lowercase()}. Consider higher-lumen projectors or higher screen gain."
+                "Below 50 fL recommended surface brightness even with ${stackingMode.label.lowercase()}. Consider higher-lumen projectors or higher screen gain."
             }
             list += EngineeringAdvisory(
                 severity = AdvisorySeverity.WARNING,
-                title = "Low Surface Luminance (${String.format("%.1f", luminanceFootLamberts)} fL)",
+                title = "Low Surface Luminance (${String.format("%.1f", luminanceFootLamberts)} fL < 50 fL)",
                 detail = detail,
             )
         }

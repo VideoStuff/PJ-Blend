@@ -78,6 +78,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.domain.DefaultCatalog
 import com.example.domain.HorizontalOvershootSide
+import com.example.domain.ProjectionEngine
 import com.example.domain.LensSpec
 import com.example.domain.ProjectorOrientation
 import com.example.domain.ProjectorSpec
@@ -757,7 +758,7 @@ private fun TelemetryGridSection(uiState: ThrowMapUiState) {
                 label = "Luminance",
                 value = UnitFormatter.formatLuminancePrimary(result, unit),
                 subtitle = String.format(Locale.US, "%.0f nits · %.0f lux", result.luminanceNits, result.illuminanceLux),
-                accentColor = if (result.luminanceFootLamberts >= 12.0) studioColors.nominal else studioColors.blendAccent,
+                accentColor = if (result.luminanceFootLamberts >= ProjectionEngine.RECOMMENDED_LUMINANCE_FL) studioColors.nominal else studioColors.blendAccent,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -1466,15 +1467,6 @@ private fun ProjectorOpticsSection(
                 }
             }
 
-            DimensionNumberField(
-                label = "Projector Mount / Truss Trim Height",
-                value = UnitFormatter.metersToDisplay(cfg.mountHeightMeters, unit),
-                suffix = unit.shortLabel,
-                onValueCommitted = onMountHeightChange,
-                testTag = "mount_height_input",
-                modifier = Modifier.fillMaxWidth(),
-            )
-
             HorizontalDivider(color = cs.outlineVariant)
             if (!cfg.isCustomThrowMode && selectedLens != null && !selectedLens.isFixed) {
                 SpecKeyValueRow(
@@ -1639,7 +1631,7 @@ private fun BrightnessPhotometricsSection(
                 Text(
                     text = res.brightnessGrade.label.substringBefore(" ("),
                     style = TelemetryValueStyle,
-                    color = if (res.luminanceFootLamberts >= 12.0) studioColors.nominal else studioColors.blendAccent,
+                    color = if (res.luminanceFootLamberts >= ProjectionEngine.RECOMMENDED_LUMINANCE_FL) studioColors.nominal else studioColors.blendAccent,
                 )
             },
         ) {
