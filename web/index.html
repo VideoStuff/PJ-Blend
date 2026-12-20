@@ -1064,7 +1064,7 @@
 
     const METERS_PER_FOOT = 0.3048;
     const INCHES_PER_METER = 39.37007874;
-    const NITS_PER_FOOT_LAMBERT = 3.4262591;
+    const NITS_PER_FOOT_LAMBERT = 1.0 / (METERS_PER_FOOT * METERS_PER_FOOT * Math.PI);
     const KG_TO_LBS = 2.20462262;
     const MM_PER_INCH = 25.4;
     const SIDE_CONVERGE_CAGE_CLEARANCE_MM = 150.0;
@@ -1632,12 +1632,13 @@
         const illuminanceLux = (projector.ansiLumens * stackMultiplier) / singleImageAreaSqM;
         const luminanceNits = (illuminanceLux * gain) / Math.PI;
         const luminanceFootLamberts = luminanceNits / NITS_PER_FOOT_LAMBERT;
+        const displayedLuminanceFl = Math.round(luminanceFootLamberts * 10) / 10;
 
-        const brightnessGrade = luminanceFootLamberts < CRITICAL_LUMINANCE_FL
+        const brightnessGrade = displayedLuminanceFl < CRITICAL_LUMINANCE_FL
           ? BRIGHTNESS_GRADES.CRITICAL_LOW
-          : luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL
+          : displayedLuminanceFl < RECOMMENDED_LUMINANCE_FL
             ? BRIGHTNESS_GRADES.LOW
-            : luminanceFootLamberts <= IDEAL_MAX_LUMINANCE_FL
+            : displayedLuminanceFl <= IDEAL_MAX_LUMINANCE_FL
               ? BRIGHTNESS_GRADES.IDEAL
               : BRIGHTNESS_GRADES.HIGH_OUTPUT;
 
@@ -1775,12 +1776,12 @@
         if (verticalOverscanMeters > 0.05) {
           advisories.push({ severity: 'INFO', title: 'Vertical Overscan', detail: `Projected array height exceeds screen height by ${verticalOverscanMeters.toFixed(2)} m (${(verticalOverscanMeters / METERS_PER_FOOT).toFixed(1)} ft).` });
         }
-        if (luminanceFootLamberts < CRITICAL_LUMINANCE_FL) {
+        if (displayedLuminanceFl < CRITICAL_LUMINANCE_FL) {
           const detail = config.stackingMode === 'SINGLE'
             ? 'Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal). Upgrade to higher-lumen projectors, double stack / side converge, or reduce screen size.'
             : `Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal) even with ${(STACKING_META[config.stackingMode].label).toLowerCase()}. Upgrade to higher-lumen projectors, increase screen gain, or reduce screen size.`;
           advisories.push({ severity: 'CRITICAL', title: `Critical Low Luminance (${luminanceFootLamberts.toFixed(1)} fL < 40 fL)`, detail });
-        } else if (luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL) {
+        } else if (displayedLuminanceFl < RECOMMENDED_LUMINANCE_FL) {
           const detail = config.stackingMode === 'SINGLE'
             ? 'Low surface luminance (below the 50–70 fL ideal range). Consider higher-lumen projectors, double stacking / side converge, or higher screen gain.'
             : `Low surface luminance (below the 50–70 fL ideal range) even with ${(STACKING_META[config.stackingMode].label).toLowerCase()}. Consider higher-lumen projectors or higher screen gain.`;
@@ -2877,9 +2878,9 @@
                 <div class="metric-val">${config.cols > 1 ? UnitFormatter.formatPercent(result.hBlendPercent) : 'None'}</div>
                 <div class="metric-sub mono">${config.cols > 1 ? `${result.hBlendPixels} px · ${UnitFormatter.formatLength(result.hBlendWidthMeters, u)}` : `Single ${UnitFormatter.formatLength(result.projImageWidthMeters, u)} wide`}</div>
               </div>
-              <div class="metric-tile ${result.luminanceFootLamberts < CRITICAL_LUMINANCE_FL ? 'accent-red' : result.luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL ? 'accent-amber' : 'accent-green'}">
+              <div class="metric-tile ${result.brightnessGrade.key === 'CRITICAL_LOW' ? 'accent-red' : result.brightnessGrade.key === 'LOW' ? 'accent-amber' : 'accent-green'}">
                 <div class="metric-label">Surface Brightness</div>
-                <div class="metric-val" style="color:${result.luminanceFootLamberts < CRITICAL_LUMINANCE_FL ? 'var(--error)' : result.luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL ? 'var(--secondary)' : 'var(--nominal)'}">${UnitFormatter.formatLuminancePrimary(result, u)}</div>
+                <div class="metric-val" style="color:${result.brightnessGrade.key === 'CRITICAL_LOW' ? 'var(--error)' : result.brightnessGrade.key === 'LOW' ? 'var(--secondary)' : 'var(--nominal)'}">${UnitFormatter.formatLuminancePrimary(result, u)}</div>
                 <div class="metric-sub">${esc(result.brightnessGrade.label)} · ${result.illuminanceLux.toFixed(0)} lux</div>
               </div>
               <div class="metric-tile ${result.horizontalOvershootMeters > 0.01 ? 'accent-red' : 'accent-cyan'}">

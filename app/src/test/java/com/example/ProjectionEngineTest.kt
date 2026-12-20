@@ -975,6 +975,24 @@ class ProjectionEngineTest {
         )
         assertFalse(band40to50.advisories.any { it.severity == AdvisorySeverity.CRITICAL && it.title.contains("Luminance") })
 
+        // 15x45 ft screen with single 20,000 lm RQ25K (20,000 lm / 400 sq ft = exact 50.0 fL) -> IDEAL green, no warning
+        val exact50 = ProjectionEngine.calculate(
+            ProjectionConfig(
+                screenWidthMeters = 13.716,
+                screenHeightMeters = 4.572,
+                projector = DefaultCatalog.panasonicRq25k.copy(resWidth = 1920, resHeight = 1080),
+                selectedLens = lew10,
+                cols = 2,
+                rows = 1,
+                stackingMode = StackingMode.SINGLE,
+                activeThrowRatio = 1.80,
+                useCustomThrowOverride = false,
+            )
+        )
+        assertEquals(50.0, exact50.luminanceFootLamberts, 0.001)
+        assertEquals(BrightnessGrade.IDEAL, exact50.brightnessGrade)
+        assertFalse(exact50.advisories.any { it.title.contains("Luminance") })
+
         // 14x42 ft screen with single 20,000 lm RQ25K (~57.4 fL) -> 50–70 fL is IDEAL with no warning
         val ideal50to70 = ProjectionEngine.calculate(
             ProjectionConfig(

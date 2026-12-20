@@ -14,7 +14,7 @@ object ProjectionEngine {
 
     const val METERS_PER_FOOT = 0.3048
     const val INCHES_PER_METER = 39.37007874
-    const val NITS_PER_FOOT_LAMBERT = 3.4262591
+    const val NITS_PER_FOOT_LAMBERT = 1.0 / (METERS_PER_FOOT * METERS_PER_FOOT * PI)
     const val SIDE_CONVERGE_CAGE_CLEARANCE_MM = 150.0
     const val CRITICAL_LUMINANCE_FL = 40.0
     const val RECOMMENDED_LUMINANCE_FL = 50.0
@@ -232,11 +232,12 @@ object ProjectionEngine {
         val illuminanceLux = (projector.ansiLumens.toDouble() * stackMultiplier) / singleImageAreaSqM
         val luminanceNits = (illuminanceLux * gain) / PI
         val luminanceFootLamberts = luminanceNits / NITS_PER_FOOT_LAMBERT
+        val displayedLuminanceFl = (luminanceFootLamberts * 10.0).roundToInt() / 10.0
 
         val brightnessGrade = when {
-            luminanceFootLamberts < CRITICAL_LUMINANCE_FL -> BrightnessGrade.CRITICAL_LOW
-            luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL -> BrightnessGrade.LOW
-            luminanceFootLamberts <= IDEAL_MAX_LUMINANCE_FL -> BrightnessGrade.IDEAL
+            displayedLuminanceFl < CRITICAL_LUMINANCE_FL -> BrightnessGrade.CRITICAL_LOW
+            displayedLuminanceFl < RECOMMENDED_LUMINANCE_FL -> BrightnessGrade.LOW
+            displayedLuminanceFl <= IDEAL_MAX_LUMINANCE_FL -> BrightnessGrade.IDEAL
             else -> BrightnessGrade.HIGH_OUTPUT
         }
 
@@ -600,7 +601,8 @@ object ProjectionEngine {
             )
         }
 
-        if (luminanceFootLamberts < CRITICAL_LUMINANCE_FL) {
+        val displayedLuminanceFl = (luminanceFootLamberts * 10.0).roundToInt() / 10.0
+        if (displayedLuminanceFl < CRITICAL_LUMINANCE_FL) {
             val detail = if (stackingMode == StackingMode.SINGLE) {
                 "Critically low surface luminance (below 40 fL minimum; 50–70 fL is ideal). Upgrade to higher-lumen projectors, double stack / side converge, or reduce screen size."
             } else {
@@ -611,7 +613,7 @@ object ProjectionEngine {
                 title = "Critical Low Luminance (${String.format("%.1f", luminanceFootLamberts)} fL < 40 fL)",
                 detail = detail,
             )
-        } else if (luminanceFootLamberts < RECOMMENDED_LUMINANCE_FL) {
+        } else if (displayedLuminanceFl < RECOMMENDED_LUMINANCE_FL) {
             val detail = if (stackingMode == StackingMode.SINGLE) {
                 "Low surface luminance (below the 50–70 fL ideal range). Consider higher-lumen projectors, double stacking / side converge, or higher screen gain."
             } else {

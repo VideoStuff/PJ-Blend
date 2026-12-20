@@ -13,6 +13,7 @@ import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import com.example.domain.AdvisorySeverity
+import com.example.domain.BrightnessGrade
 import com.example.domain.MeasurementUnit
 import com.example.domain.ProjectionConfig
 import com.example.domain.ProjectionEngine
@@ -162,10 +163,10 @@ object PdfReportGenerator {
             "LUMINANCE",
             "${String.format(Locale.US, "%.1f", result.luminanceFootLamberts)} fL",
             "${String.format(Locale.US, "%.0f", result.luminanceNits)} nits · ${result.brightnessGrade.label.substringBefore(" (")}",
-            when {
-                result.luminanceFootLamberts < ProjectionEngine.CRITICAL_LUMINANCE_FL -> colorCoral
-                result.luminanceFootLamberts < ProjectionEngine.RECOMMENDED_LUMINANCE_FL -> colorAmber
-                else -> colorEmerald
+            when (result.brightnessGrade) {
+                BrightnessGrade.CRITICAL_LOW -> colorCoral
+                BrightnessGrade.LOW -> colorAmber
+                BrightnessGrade.IDEAL, BrightnessGrade.HIGH_OUTPUT -> colorEmerald
             },
         )
 

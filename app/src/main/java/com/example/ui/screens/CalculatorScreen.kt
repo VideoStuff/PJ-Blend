@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.domain.BrightnessGrade
 import com.example.domain.DefaultCatalog
 import com.example.domain.HorizontalOvershootSide
 import com.example.domain.ProjectionEngine
@@ -758,10 +759,10 @@ private fun TelemetryGridSection(uiState: ThrowMapUiState) {
                 label = "Luminance",
                 value = UnitFormatter.formatLuminancePrimary(result, unit),
                 subtitle = String.format(Locale.US, "%.0f nits · %.0f lux", result.luminanceNits, result.illuminanceLux),
-                accentColor = when {
-                    result.luminanceFootLamberts < ProjectionEngine.CRITICAL_LUMINANCE_FL -> cs.error
-                    result.luminanceFootLamberts < ProjectionEngine.RECOMMENDED_LUMINANCE_FL -> studioColors.blendAccent
-                    else -> studioColors.nominal
+                accentColor = when (result.brightnessGrade) {
+                    BrightnessGrade.CRITICAL_LOW -> cs.error
+                    BrightnessGrade.LOW -> studioColors.blendAccent
+                    BrightnessGrade.IDEAL, BrightnessGrade.HIGH_OUTPUT -> studioColors.nominal
                 },
                 modifier = Modifier.weight(1f),
             )
@@ -1632,10 +1633,10 @@ private fun BrightnessPhotometricsSection(
             title = "Brightness & Photometrics",
             icon = Icons.Default.LightMode,
             trailing = {
-                val lumColor = when {
-                    res.luminanceFootLamberts < ProjectionEngine.CRITICAL_LUMINANCE_FL -> cs.error
-                    res.luminanceFootLamberts < ProjectionEngine.RECOMMENDED_LUMINANCE_FL -> studioColors.blendAccent
-                    else -> studioColors.nominal
+                val lumColor = when (res.brightnessGrade) {
+                    BrightnessGrade.CRITICAL_LOW -> cs.error
+                    BrightnessGrade.LOW -> studioColors.blendAccent
+                    BrightnessGrade.IDEAL, BrightnessGrade.HIGH_OUTPUT -> studioColors.nominal
                 }
                 Text(
                     text = res.brightnessGrade.label.substringBefore(" ("),
@@ -1647,10 +1648,10 @@ private fun BrightnessPhotometricsSection(
             SpecKeyValueRow(
                 "Foot-Lamberts (fL)",
                 String.format(Locale.US, "%.1f fL", res.luminanceFootLamberts),
-                when {
-                    res.luminanceFootLamberts < ProjectionEngine.CRITICAL_LUMINANCE_FL -> cs.error
-                    res.luminanceFootLamberts < ProjectionEngine.RECOMMENDED_LUMINANCE_FL -> studioColors.blendAccent
-                    else -> studioColors.nominal
+                when (res.brightnessGrade) {
+                    BrightnessGrade.CRITICAL_LOW -> cs.error
+                    BrightnessGrade.LOW -> studioColors.blendAccent
+                    BrightnessGrade.IDEAL, BrightnessGrade.HIGH_OUTPUT -> studioColors.nominal
                 },
             )
             SpecKeyValueRow("Luminance (SI Nits)", String.format(Locale.US, "%.0f cd/m²", res.luminanceNits))
