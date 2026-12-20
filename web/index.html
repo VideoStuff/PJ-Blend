@@ -2530,37 +2530,123 @@
       const unit = opts.unit || 'IMPERIAL';
       const showShift = opts.showShift !== false;
       const showDims = opts.showDims !== false;
+      const isPrint = !!opts.isPrint;
 
-      drawGridBg(ctx, w, h, pal);
+      ctx.fillStyle = pal.bg;
+      ctx.fillRect(0, 0, w, h);
 
       const scrH = Math.max(0.5, cfg.screenHeightMeters);
-      const throwD = Math.max(0.5, res.activeThrowMeters);
-      const shiftPad = showShift ? Math.max(0, res.vShiftTravelMeters * 0.5) : 0;
-      const spanH = Math.max(scrH, res.projectedTotalHeightMeters, scrH + shiftPad) * 1.28;
+      const activeThrow = Math.max(0.5, res.activeThrowMeters);
+      const rawMaxThrow = Math.max(activeThrow, res.maxThrowMeters, 1.5);
+      const maxThrowDisplay = UnitFormatter.metersToDisplay(rawMaxThrow * 1.08, unit);
+      const stepDisplay = pickThrowGridStepDisplay(maxThrowDisplay, unit);
+      const stepMeters = UnitFormatter.displayToMeters(stepDisplay, unit);
+      const maxDepthM = Math.max(rawMaxThrow * 1.08, Math.ceil(rawMaxThrow / stepMeters) * stepMeters);
+      const shiftPad = showShift ? Math.max(0, res.vShiftTravelMeters * 0.45) : 0;
+      const spanH = Math.max(scrH, res.projectedTotalHeightMeters, scrH + shiftPad) * 1.32;
 
-      const padL = 56, padR = 54, padT = 36, padB = 44;
+      const padL = isPrint ? 46 : 56;
+      const padR = isPrint ? 36 : 46;
+      const padT = isPrint ? 30 : 38;
+      const padB = isPrint ? 42 : 52;
       const availW = Math.max(80, w - padL - padR);
       const availH = Math.max(80, h - padT - padB);
-      const scaleX = availW / (throwD * 1.12);
-      const scaleY = availH / spanH;
 
-      const sx = padL + 16; // Screen X at left
-      const px = sx + throwD * scaleX;
+      // Strict 1:1 true geometric scale anchored to lens max throw so projector moves smoothly on drag
+      const scale = Math.min(availW / maxDepthM, availH / spanH);
+      const totalSpanPx = maxDepthM * scale;
+      const sx = padL + Math.max(0, (availW - totalSpanPx) / 2); // Stationary screen plane (d = 0)
       const midY = padT + availH / 2; // Exact vertical center of screen & projector
-      const wy = (mFromCenter) => midY - mFromCenter * scaleY;
+      const wx = (depthM) => sx + depthM * scale;
+      const wy = (mFromCenter) => midY - mFromCenter * scale;
 
-      // Screen standing vertical bar centered on midY
+      const px = wx(activeThrow);
       const sTopY = wy(scrH / 2);
       const sBotY = wy(-scrH / 2);
-
-      // Projector sits at exact vertical center of screen
       const pY = midY;
+      const stepPx = stepMeters * scale;
+      const unitTag = UnitFormatter.shortLabel(unit);
 
-      // Vertical shift envelope band centered on screen midpoint
+      // 1. Calibrated 1:1 square grid aligned to screen plane (d = 0) and center optical axis
+      const gridLeft = sx - 8;
+      const gridRight = w - 12;
+      const gridTop = 22;
+      const gridBottom = h - padB + 8;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(gridLeft, gridTop, gridRight - gridLeft, gridBottom - gridTop);
+      ctx.clip();
+      if (stepPx >= 10) {
+        ctx.strokeStyle = pal.grid;
+        ctx.lineWidth = 1;
+        for (let k = 0; ; k++) {
+          const gx = wx(k * stepMeters);
+          if (gx > gridRight + 1) break;
+          ctx.beginPath();
+          ctx.moveTo(gx, gridTop); ctx.lineTo(gx, gridBottom);
+          ctx.stroke();
+        }
+        const maxStepsY = Math.ceil(Math.max(midY - gridTop, gridBottom - midY) / stepPx) + 1;
+        for (let k = -maxStepsY; k <= maxStepsY; k++) {
+          const gy = midY + k * stepPx;
+          if (gy < gridTop - 1 || gy > gridBottom + 1) continue;
+          ctx.beginPath();
+          ctx.moveTo(gridLeft, gy); ctx.lineTo(gridRight, gy);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+
+      // 2. Calibrated horizontal distance ruler along bottom (0 ft, 10 ft, 20 ft, ...)
+      const rulerY = gridBottom + 2;
+      const maxTickIdx = Math.ceil(maxDepthM / stepMeters);
+      const rulerRightX = Math.min(w - 14, wx(maxTickIdx * stepMeters));
+      ctx.strokeStyle = pal.muted + '88';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(sx, rulerY); ctx.lineTo(rulerRightX, rulerY);
+      ctx.stroke();
+
+      ctx.fillStyle = pal.muted;
+      ctx.font = `600 ${isPrint ? 8.5 : 9.5}px 'JetBrains Mono', monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      for (let k = 0; k <= maxTickIdx; k++) {
+        const tx = wx(k * stepMeters);
+        if (tx > w - 14) break;
+        ctx.strokeStyle = pal.muted + 'BB';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(tx, rulerY - 5); ctx.lineTo(tx, rulerY + 2);
+        ctx.stroke();
+        ctx.fillText(`${k * stepDisplay} ${unitTag}`, tx, rulerY + 4);
+      }
+      ctx.textBaseline = 'alphabetic';
+
+      // 3. Lens zoom travel band (minThrow -> maxThrow) so movement within lens range is obvious
+      const isZoomBand = !cfg.projector.isGeneric && cfg.selectedLens && !cfg.selectedLens.isCustomLens && Math.abs(res.maxThrowMeters - res.minThrowMeters) > 0.05;
+      if (isZoomBand) {
+        const xMin = wx(res.minThrowMeters);
+        const xMax = wx(res.maxThrowMeters);
+        const bandCol = res.isThrowWithinLensRange ? pal.green : pal.red;
+        ctx.fillStyle = bandCol + '1E';
+        ctx.fillRect(xMin, sTopY - 8, Math.max(2, xMax - xMin), (sBotY - sTopY) + 16);
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = bandCol + '88';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(xMin, sTopY - 8); ctx.lineTo(xMin, sBotY + 8);
+        ctx.moveTo(xMax, sTopY - 8); ctx.lineTo(xMax, sBotY + 8);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 4. Vertical shift envelope band centered on screen midpoint
       if (showShift && res.vShiftTravelMeters > 0.01) {
-        const shiftPx = res.vShiftTravelMeters * scaleY;
-        const envTop = Math.max(padT + 4, pY - shiftPx);
-        const envBot = Math.min(h - padB - 4, pY + shiftPx);
+        const shiftPx = res.vShiftTravelMeters * scale;
+        const envTop = Math.max(gridTop + 4, pY - shiftPx);
+        const envBot = Math.min(gridBottom - 4, pY + shiftPx);
         ctx.fillStyle = pal.green + '24';
         ctx.fillRect(sx - 6, envTop, 12, envBot - envTop);
         ctx.strokeStyle = pal.green;
@@ -2568,7 +2654,7 @@
         ctx.strokeRect(sx - 6, envTop, 12, envBot - envTop);
       }
 
-      // Main projection cone (per row for vertical blends, dead center for 1 row)
+      // 5. Main projection cone (per row for vertical blends, dead center for 1 row)
       const distinctRows = res.rigPoints.filter((p) => p.col === 0);
       const rowsToDraw = distinctRows.length ? distinctRows : [{ topFromBottomMeters: scrH, bottomFromBottomMeters: 0, centerYMeters: scrH / 2 }];
       rowsToDraw.forEach((rig, rIdx) => {
@@ -2577,12 +2663,15 @@
         const rBotY = wy(rig.bottomFromBottomMeters - scrH / 2);
         const rProjY = rowsToDraw.length === 1 ? pY : wy(rig.centerYMeters - scrH / 2);
 
-        ctx.fillStyle = col + '1C';
+        const grad = ctx.createLinearGradient(px, rProjY, sx, rProjY);
+        grad.addColorStop(0, col + '3E');
+        grad.addColorStop(1, col + '12');
+        ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.moveTo(px, rProjY); ctx.lineTo(sx, rTopY); ctx.lineTo(sx, rBotY); ctx.closePath();
         ctx.fill();
         ctx.strokeStyle = col;
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(px, rProjY); ctx.lineTo(sx, rTopY);
         ctx.moveTo(px, rProjY); ctx.lineTo(sx, rBotY);
@@ -2592,51 +2681,85 @@
         ctx.save();
         ctx.setLineDash([5, 4]);
         ctx.strokeStyle = pal.amber;
-        ctx.lineWidth = 1.2;
+        ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.moveTo(px, rProjY);
         ctx.lineTo(sx, rProjY);
         ctx.stroke();
         ctx.restore();
 
-        // Projector body (dual vertical boxes if Double Stack)
+        // Projector body + lens barrel facing left toward screen
+        const bodyW = isPrint ? 18 : 22;
+        const bodyH = isPrint ? 12 : 15;
+        const barrelW = isPrint ? 5 : 6;
         ctx.fillStyle = pal.badgeBg;
         ctx.strokeStyle = col;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1.8;
         if (cfg.stackingMode === 'DOUBLE_STACK') {
-          ctx.fillRect(px - 2, rProjY - 14, 24, 11);
-          ctx.strokeRect(px - 2, rProjY - 14, 24, 11);
-          ctx.fillRect(px - 2, rProjY + 3, 24, 11);
-          ctx.strokeRect(px - 2, rProjY + 3, 24, 11);
+          ctx.beginPath();
+          ctx.roundRect(px + barrelW, rProjY - 13, bodyW, 10, 2.5);
+          ctx.fill(); ctx.stroke();
+          ctx.beginPath();
+          ctx.roundRect(px + barrelW, rProjY + 3, bodyW, 10, 2.5);
+          ctx.fill(); ctx.stroke();
+          ctx.fillStyle = col;
+          ctx.fillRect(px, rProjY - 10, barrelW, 4);
+          ctx.fillRect(px, rProjY + 6, barrelW, 4);
         } else {
-          ctx.fillRect(px - 2, rProjY - 8, 24, 16);
-          ctx.strokeRect(px - 2, rProjY - 8, 24, 16);
+          ctx.beginPath();
+          ctx.roundRect(px + barrelW, rProjY - bodyH / 2, bodyW, bodyH, 3);
+          ctx.fill(); ctx.stroke();
+          ctx.fillStyle = col;
+          ctx.fillRect(px, rProjY - 3, barrelW, 6);
         }
       });
 
-      // Screen plane bar on top of cones
+      // 6. Screen plane bar on top of cones
       ctx.strokeStyle = pal.screenStroke;
       ctx.lineWidth = 5;
       ctx.beginPath();
       ctx.moveTo(sx, sTopY); ctx.lineTo(sx, sBotY);
       ctx.stroke();
 
+      // 7. Dimension Callouts
       if (showDims) {
-        // Throw distance along bottom
-        const dimY = h - 20;
-        drawDimLine(ctx, sx, dimY, px, dimY, `THROW DIST: ${UnitFormatter.formatLength(res.activeThrowMeters, unit)}`, pal.cyan, pal);
+        const throwDimY = Math.min(gridBottom - 12, Math.max(sBotY + 20, midY + scrH * scale / 2 + 18));
+        const dimCol = res.isThrowWithinLensRange ? pal.amber : pal.red;
+        drawDimLine(ctx, sx, throwDimY, px, throwDimY, `THROW: ${UnitFormatter.formatLength(res.activeThrowMeters, unit)}`, dimCol, pal);
+
         // Screen height on left
-        drawDimLine(ctx, sx - 20, sTopY, sx - 20, sBotY, '', pal.cyan, pal);
-        drawPillLabel(ctx, `SCR H ${UnitFormatter.formatLengthCompact(cfg.screenHeightMeters, unit)}`, sx + 36, midY - 16, pal.cyan, pal, 9);
+        drawDimLine(ctx, sx - 18, sTopY, sx - 18, sBotY, '', pal.cyan, pal);
+        drawPillLabel(ctx, `SCR H ${UnitFormatter.formatLengthCompact(cfg.screenHeightMeters, unit)}`, Math.max(38, sx - 18), Math.max(gridTop + 12, sTopY - 14), pal.cyan, pal, isPrint ? 8 : 9);
         if (showShift) {
-          drawPillLabel(ctx, `V-SHIFT ±${UnitFormatter.formatLengthCompact(res.vShiftTravelMeters, unit)}`, (sx + px) / 2, Math.max(24, padT - 6), pal.green, pal, 9);
+          drawPillLabel(ctx, `V-SHIFT ±${UnitFormatter.formatLengthCompact(res.vShiftTravelMeters, unit)}`, Math.min(w - 68, (sx + px) / 2), Math.max(gridTop + 12, sTopY - 14), pal.green, pal, isPrint ? 8 : 9);
         }
       }
 
+      // 8. Top-left title & Top-right Scale Legend Badge
       ctx.fillStyle = pal.muted;
-      ctx.font = `600 10px 'JetBrains Mono', monospace`;
+      ctx.font = `600 ${isPrint ? 9 : 10}px 'JetBrains Mono', monospace`;
       ctx.textAlign = 'left';
-      ctx.fillText(`SIDE ELEVATION CONE (CENTER-AXIS) · V-FOV ${res.vFovDegrees.toFixed(1)}° · H-FOV ${res.hFovDegrees.toFixed(1)}°`, 10, 14);
+      ctx.fillText(`1:1 SIDE CONE (CENTER-AXIS) · V-FOV ${res.vFovDegrees.toFixed(1)}° · ${UnitFormatter.formatRatio(res.activeThrowRatio)}`, 10, 14);
+
+      const scaleText = `SCALE: 1 SQ = ${stepDisplay} ${unitTag.toUpperCase()}`;
+      ctx.font = `700 ${isPrint ? 8.5 : 9.5}px 'JetBrains Mono', monospace`;
+      const sw = ctx.measureText(scaleText).width + 14;
+      const sh = 18;
+      const bx = w - sw - 10;
+      const by = 4;
+      ctx.fillStyle = pal.badgeBg + 'EE';
+      ctx.strokeStyle = pal.border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, sw, sh, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = pal.text;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(scaleText, bx + sw / 2, by + sh / 2 + 0.5);
+      ctx.textBaseline = 'alphabetic';
+
       return [];
     }
 

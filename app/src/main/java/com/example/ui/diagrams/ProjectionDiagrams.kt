@@ -1138,40 +1138,135 @@ private fun SideElevationConeCanvas(
     val colorScheme = MaterialTheme.colorScheme
 
     Canvas(modifier = Modifier.fillMaxSize()) {
-        drawBlueprintGrid(studioColors.gridLine.copy(alpha = 0.25f))
-
-        val padLeft = 48.dp.toPx()
-        val padRight = 64.dp.toPx()
+        val padLeft = 36.dp.toPx()
+        val padRight = 54.dp.toPx()
         val padTop = 30.dp.toPx()
-        val padBottom = 36.dp.toPx()
+        val padBottom = 42.dp.toPx()
 
         val availW = (size.width - padLeft - padRight).coerceAtLeast(40f)
         val availH = (size.height - padTop - padBottom).coerceAtLeast(40f)
 
         val screenH = config.screenHeightMeters.coerceAtLeast(0.5)
-        val spanH = max(screenH, result.projectedTotalHeightMeters) * 1.28
-        val throwM = result.activeThrowMeters.coerceAtLeast(0.5)
+        val spanH = max(screenH, result.projectedTotalHeightMeters) * 1.32
+        val activeThrowM = result.activeThrowMeters.coerceAtLeast(0.5)
+        val rawMaxThrowM = max(activeThrowM, result.maxThrowMeters).coerceAtLeast(1.5)
+        val maxThrowDisplay = UnitFormatter.metersToDisplay(rawMaxThrowM * 1.08, unit)
+        val stepCandidates = if (unit == MeasurementUnit.IMPERIAL) {
+            listOf(2, 5, 10, 20, 25, 50, 100)
+        } else {
+            listOf(1, 2, 5, 10, 20, 50)
+        }
+        val stepDisplay = stepCandidates.firstOrNull { maxThrowDisplay / it <= 6.5 } ?: stepCandidates.last()
+        val stepMeters = UnitFormatter.displayToMeters(stepDisplay.toDouble(), unit)
+        val maxDepthM = max(rawMaxThrowM * 1.08, ceil(rawMaxThrowM / stepMeters) * stepMeters)
 
-        val scale = min(availW / throwM.toFloat(), availH / spanH.toFloat())
+        // Strict 1:1 scale anchored to lens max throw so projector physically slides closer/farther
+        val scale = min(availW / maxDepthM.toFloat(), availH / spanH.toFloat())
+        val totalSpanPx = maxDepthM.toFloat() * scale
+        val screenX = padLeft + (availW + totalSpanPx) / 2f // Stationary screen at right (d = 0)
         val midY = padTop + availH / 2f
-        val projX = padLeft + (availW - throwM.toFloat() * scale) / 2f
-        val screenX = projX + throwM.toFloat() * scale
 
+        fun xAtDepth(depthMeters: Double): Float = screenX - depthMeters.toFloat() * scale
         fun yFromCenter(metersFromCenter: Double): Float = midY - metersFromCenter.toFloat() * scale
 
+        val projX = xAtDepth(activeThrowM)
         val screenTopY = yFromCenter(screenH / 2.0)
         val screenBotY = yFromCenter(-screenH / 2.0)
         val centerY = midY
+        val stepPx = stepMeters.toFloat() * scale
+        val unitShort = if (unit == MeasurementUnit.IMPERIAL) "ft" else "m"
 
+        // 1. Calibrated 1:1 square grid aligned to screen plane (d = 0) and center optical axis
+        val gridLeft = 10.dp.toPx()
+        val gridRight = screenX + 6.dp.toPx()
+        val gridTop = 20.dp.toPx()
+        val gridBottom = size.height - padBottom + 6.dp.toPx()
+        if (stepPx >= 8.dp.toPx()) {
+            val gridCol = studioColors.gridLine.copy(alpha = 0.28f)
+            clipRect(gridLeft, gridTop, gridRight, gridBottom) {
+                var k = 0
+                while (true) {
+                    val gx = xAtDepth(k * stepMeters)
+                    if (gx < gridLeft - 1f) break
+                    drawLine(gridCol, Offset(gx, gridTop), Offset(gx, gridBottom), strokeWidth = 1f)
+                    k++
+                }
+                val stepsY = ceil(max(midY - gridTop, gridBottom - midY) / stepPx).toInt() + 1
+                for (i in -stepsY..stepsY) {
+                    val gy = midY + i * stepPx
+                    if (gy in (gridTop - 1f)..(gridBottom + 1f)) {
+                        drawLine(gridCol, Offset(gridLeft, gy), Offset(gridRight, gy), strokeWidth = 1f)
+                    }
+                }
+            }
+        }
+
+        // 2. Calibrated horizontal distance ruler along bottom (0 ft at screen, expanding left)
+        val rulerY = gridBottom + 2.dp.toPx()
+        val maxTickIdx = ceil(maxDepthM / stepMeters).toInt()
+        val rulerLeftX = max(12.dp.toPx(), xAtDepth(maxTickIdx * stepMeters))
+        drawLine(
+            color = colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+            start = Offset(rulerLeftX, rulerY),
+            end = Offset(screenX, rulerY),
+            strokeWidth = 1.dp.toPx(),
+        )
+        val rulerPaint = Paint().apply {
+            isAntiAlias = true
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.MONOSPACE
+            textSize = 8.dp.toPx()
+            color = colorScheme.onSurfaceVariant.toArgb()
+        }
+        for (k in 0..maxTickIdx) {
+            val tx = xAtDepth(k * stepMeters)
+            if (tx < 12.dp.toPx()) break
+            drawLine(
+                color = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                start = Offset(tx, rulerY - 4.dp.toPx()),
+                end = Offset(tx, rulerY + 2.dp.toPx()),
+                strokeWidth = 1.dp.toPx(),
+            )
+            drawContext.canvas.nativeCanvas.drawText(
+                "${k * stepDisplay} $unitShort",
+                tx,
+                rulerY + 10.dp.toPx(),
+                rulerPaint,
+            )
+        }
+
+        // 3. Lens zoom range band (minThrow -> maxThrow)
+        val dash = PathEffect.dashPathEffect(floatArrayOf(5f, 4f))
+        if (!config.isCustomThrowMode && config.selectedLens?.isFixed != true) {
+            val xMin = xAtDepth(result.minThrowMeters)
+            val xMax = xAtDepth(result.maxThrowMeters)
+            val leftBand = min(xMin, xMax)
+            val bandW = abs(xMax - xMin).coerceAtLeast(2f)
+            val bandColor = if (result.isThrowWithinLensRange) {
+                studioColors.nominal.copy(alpha = 0.14f)
+            } else {
+                colorScheme.error.copy(alpha = 0.14f)
+            }
+            val edgeCol = if (result.isThrowWithinLensRange) studioColors.nominal.copy(alpha = 0.55f) else colorScheme.error.copy(alpha = 0.55f)
+            drawRect(
+                color = bandColor,
+                topLeft = Offset(leftBand, screenTopY - 6.dp.toPx()),
+                size = Size(bandW, (screenBotY - screenTopY) + 12.dp.toPx()),
+            )
+            drawLine(edgeCol, Offset(xMin, screenTopY - 6.dp.toPx()), Offset(xMin, screenBotY + 6.dp.toPx()), strokeWidth = 1f, pathEffect = dash)
+            drawLine(edgeCol, Offset(xMax, screenTopY - 6.dp.toPx()), Offset(xMax, screenBotY + 6.dp.toPx()), strokeWidth = 1f, pathEffect = dash)
+        }
+
+        // 4. V-shift vertical travel indicator at active projector position
         val shiftHalfPx = result.vShiftTravelMeters.toFloat() * scale
-        val shiftTopY = (centerY - shiftHalfPx).coerceAtLeast(padTop * 0.6f)
-        val shiftBotY = (centerY + shiftHalfPx).coerceAtMost(size.height - padBottom * 0.7f)
+        val shiftTopY = (centerY - shiftHalfPx).coerceAtLeast(gridTop + 4.dp.toPx())
+        val shiftBotY = (centerY + shiftHalfPx).coerceAtMost(gridBottom - 4.dp.toPx())
         drawLine(
             color = studioColors.nominal.copy(alpha = 0.7f),
-            start = Offset(projX - 10.dp.toPx(), shiftTopY),
-            end = Offset(projX - 10.dp.toPx(), shiftBotY),
+            start = Offset(projX - 20.dp.toPx(), shiftTopY),
+            end = Offset(projX - 20.dp.toPx(), shiftBotY),
             strokeWidth = 2.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f)),
+            pathEffect = dash,
         )
 
         val distinctRows = result.rigPoints.filter { it.col == 0 }
@@ -1200,7 +1295,7 @@ private fun SideElevationConeCanvas(
                 start = Offset(projX, rowMountY),
                 end = Offset(screenX, rowMountY),
                 strokeWidth = 1.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f)),
+                pathEffect = dash,
             )
 
             val bodyW = 16.dp.toPx()
@@ -1209,19 +1304,19 @@ private fun SideElevationConeCanvas(
             val barrelL = (5.0 + (effectiveProtrusionForIcon / 350.0).coerceIn(0.25, 1.0) * 5.0).dp.toPx()
             drawRect(
                 color = colorScheme.surfaceVariant,
-                topLeft = Offset(projX - bodyW, rowMountY - bodyH / 2f),
+                topLeft = Offset(projX - bodyW - barrelL, rowMountY - bodyH / 2f),
                 size = Size(bodyW, bodyH),
             )
             drawRect(
                 color = chColor,
-                topLeft = Offset(projX - bodyW, rowMountY - bodyH / 2f),
+                topLeft = Offset(projX - bodyW - barrelL, rowMountY - bodyH / 2f),
                 size = Size(bodyW, bodyH),
                 style = Stroke(width = 1.4.dp.toPx()),
             )
             // Protruding lens barrel on front of projector facing screen
             drawRect(
                 color = chColor,
-                topLeft = Offset(projX, rowMountY - 2.5.dp.toPx()),
+                topLeft = Offset(projX - barrelL, rowMountY - 2.5.dp.toPx()),
                 size = Size(barrelL, 5.dp.toPx()),
             )
         }
@@ -1233,20 +1328,31 @@ private fun SideElevationConeCanvas(
             strokeWidth = 4.dp.toPx(),
         )
 
-        val dimLineY = size.height - 16.dp.toPx()
-        drawDimensionLine(
-            start = Offset(projX, dimLineY),
-            end = Offset(screenX, dimLineY),
-            label = "Throw ${UnitFormatter.formatLength(result.activeThrowMeters, unit, 1)} · VFOV ${String.format(Locale.US, "%.1f°", result.vFovDegrees)}",
-            lineColor = colorScheme.primary,
-            textColor = colorScheme.onSurface,
+        val dimLineY = min(gridBottom - 10.dp.toPx(), screenBotY + 18.dp.toPx())
+        val throwDimCol = if (result.isThrowWithinLensRange) studioColors.blendAccent else colorScheme.error
+        drawCompactDimensionCallout(
+            startX = projX,
+            endX = screenX,
+            y = dimLineY,
+            label = "THROW ${UnitFormatter.formatLength(result.activeThrowMeters, unit, 1)}",
+            lineColor = throwDimCol,
+            textColor = throwDimCol,
+            bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
         )
 
         drawVerticalDimensionLine(
-            top = Offset(screenX + 20.dp.toPx(), screenTopY),
-            bottom = Offset(screenX + 20.dp.toPx(), screenBotY),
+            top = Offset(screenX + 18.dp.toPx(), screenTopY),
+            bottom = Offset(screenX + 18.dp.toPx(), screenBotY),
             label = UnitFormatter.formatLength(config.screenHeightMeters, unit, 1),
             lineColor = colorScheme.onSurfaceVariant,
+            textColor = colorScheme.onSurface,
+        )
+
+        drawBadgeText(
+            text = "1 SQ = $stepDisplay ${unitShort.uppercase(Locale.US)}",
+            center = Offset(size.width - 42.dp.toPx(), 12.dp.toPx()),
+            bgColor = studioColors.diagramBg.copy(alpha = 0.94f),
+            borderColor = colorScheme.outline,
             textColor = colorScheme.onSurface,
         )
 
@@ -1254,15 +1360,13 @@ private fun SideElevationConeCanvas(
             isAntiAlias = true
             textAlign = Paint.Align.LEFT
             typeface = Typeface.MONOSPACE
-            textSize = 9.dp.toPx()
+            textSize = 8.4.dp.toPx()
             color = studioColors.nominal.toArgb()
         }
-        val lensCap = if (result.hasLensSpecs) "+${UnitFormatter.formatSmallLength(result.lensProtrusionMm, unit)}" else "--"
-        val weightCap = if (result.hasCompleteRiggedWeight) "${UnitFormatter.formatWeightCompact(result.singleUnitRiggedWeightKg, unit)}/ea" else "--"
         drawContext.canvas.nativeCanvas.drawText(
-            "CENTER-AXIS · V-SHIFT ±${UnitFormatter.formatLengthCompact(result.vShiftTravelMeters, unit)} · LENS $lensCap · $weightCap",
-            padLeft * 0.4f,
-            padTop - 10.dp.toPx(),
+            "1:1 SIDE CONE · VFOV ${String.format(Locale.US, "%.1f°", result.vFovDegrees)} · V-SHIFT ±${UnitFormatter.formatLengthCompact(result.vShiftTravelMeters, unit)}",
+            10.dp.toPx(),
+            15.dp.toPx(),
             captionPaint,
         )
     }

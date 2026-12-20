@@ -1131,17 +1131,30 @@ object PdfReportGenerator {
 
         val screenH = config.screenHeightMeters.coerceAtLeast(0.5)
         val spanH = max(screenH, result.projectedTotalHeightMeters) * 1.28
-        val throwM = result.activeThrowMeters.coerceAtLeast(0.5)
+        val activeThrowM = result.activeThrowMeters.coerceAtLeast(0.5)
+        val maxDepthM = max(activeThrowM, result.maxThrowMeters).coerceAtLeast(1.5) * 1.08
 
-        val scale = min(availW / throwM.toFloat(), availH / spanH.toFloat())
+        val scale = min(availW / maxDepthM.toFloat(), availH / spanH.toFloat())
         val midY = box.top + padT + availH / 2f
-        val projX = box.left + padL + (availW - throwM.toFloat() * scale) / 2f
-        val screenX = projX + throwM.toFloat() * scale
+        val screenX = box.left + padL + (availW + maxDepthM.toFloat() * scale) / 2f
+        val projX = screenX - activeThrowM.toFloat() * scale
 
         fun yFromCenter(mFromCenter: Double) = midY - mFromCenter.toFloat() * scale
 
         val screenTopY = yFromCenter(screenH / 2.0)
         val screenBotY = yFromCenter(-screenH / 2.0)
+        if (!config.isCustomThrowMode && config.selectedLens?.isFixed != true) {
+            val xMin = screenX - result.minThrowMeters.toFloat() * scale
+            val xMax = screenX - result.maxThrowMeters.toFloat() * scale
+            val bandCol = if (result.isThrowWithinLensRange) colorEmerald else colorCoral
+            canvas.drawRect(
+                min(xMin, xMax),
+                screenTopY - 4f,
+                max(xMin, xMax),
+                screenBotY + 4f,
+                Paint().apply { color = Color.argb(26, Color.red(bandCol), Color.green(bandCol), Color.blue(bandCol)) },
+            )
+        }
         val shiftHalfPx = result.vShiftTravelMeters.toFloat() * scale
         canvas.drawLine(
             projX - 8f,
