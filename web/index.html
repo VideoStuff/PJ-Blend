@@ -1882,12 +1882,76 @@
       ctx.stroke();
     }
 
-    function drawPillLabel(ctx, text, cx, cy, color, pal, fontSize = 10) {
+    function measurePillWidth(ctx, text, fontSize = 10) {
       ctx.save();
       ctx.font = `700 ${fontSize}px 'JetBrains Mono', monospace`;
       const tw = ctx.measureText(text).width;
-      const padX = 6, boxH = fontSize + 6;
-      const rx = cx - tw / 2 - padX, ry = cy - boxH / 2, rw = tw + padX * 2;
+      ctx.restore();
+      return tw + 12;
+    }
+
+    function resolveHorizontalSlots(slots, minX, maxX, minGap = 6) {
+      const n = slots.length;
+      if (n === 0) return [];
+      const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => slots[a].desiredCx - slots[b].desiredCx);
+      const cx = slots.map((s) => clamp(s.desiredCx, minX + s.halfW, maxX - s.halfW));
+      for (let iter = 0; iter < 4; iter++) {
+        for (let k = 1; k < n; k++) {
+          const prev = order[k - 1], curr = order[k];
+          const minDist = slots[prev].halfW + slots[curr].halfW + minGap;
+          const actual = cx[curr] - cx[prev];
+          if (actual < minDist) {
+            const push = (minDist - actual) * 0.5;
+            cx[prev] -= push;
+            cx[curr] += push;
+          }
+        }
+        const last = order[n - 1];
+        cx[last] = Math.min(cx[last], maxX - slots[last].halfW);
+        for (let k = n - 2; k >= 0; k--) {
+          const curr = order[k], next = order[k + 1];
+          cx[curr] = Math.min(cx[curr], cx[next] - slots[next].halfW - minGap - slots[curr].halfW);
+        }
+        const first = order[0];
+        cx[first] = Math.max(cx[first], minX + slots[first].halfW);
+        for (let k = 1; k < n; k++) {
+          const prev = order[k - 1], curr = order[k];
+          cx[curr] = Math.max(cx[curr], cx[prev] + slots[prev].halfW + minGap + slots[curr].halfW);
+        }
+      }
+      return cx;
+    }
+
+    function drawFittedText(ctx, text, x, y, maxWidth, fontWeight = 600, fontSize = 10, color = '#94A3B8', align = 'left') {
+      ctx.save();
+      let size = fontSize;
+      ctx.font = `${fontWeight} ${size}px 'JetBrains Mono', monospace`;
+      let out = text;
+      let tw = ctx.measureText(out).width;
+      if (tw > maxWidth && maxWidth > 20) {
+        size = Math.max(fontSize * 0.78, fontSize * (maxWidth / tw));
+        ctx.font = `${fontWeight} ${size}px 'JetBrains Mono', monospace`;
+        tw = ctx.measureText(out).width;
+        if (tw > maxWidth) {
+          while (out.length > 4 && ctx.measureText(out + '…').width > maxWidth) {
+            out = out.slice(0, -1);
+          }
+          out += '…';
+        }
+      }
+      ctx.fillStyle = color;
+      ctx.textAlign = align;
+      ctx.fillText(out, x, y);
+      ctx.restore();
+    }
+
+    function drawPillLabel(ctx, text, cx, cy, color, pal, fontSize = 10, bounds = null) {
+      ctx.save();
+      ctx.font = `700 ${fontSize}px 'JetBrains Mono', monospace`;
+      const tw = ctx.measureText(text).width;
+      const padX = 6, boxH = fontSize + 6, rw = tw + padX * 2;
+      const clampedCx = bounds ? clamp(cx, bounds.minX + rw / 2, bounds.maxX - rw / 2) : cx;
+      const rx = clampedCx - rw / 2, ry = cy - boxH / 2;
       ctx.fillStyle = pal.badgeBg;
       ctx.strokeStyle = color;
       ctx.lineWidth = 1;
@@ -1898,11 +1962,11 @@
       ctx.fillStyle = color;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(text, cx, cy + 0.5);
+      ctx.fillText(text, clampedCx, cy + 0.5);
       ctx.restore();
     }
 
-    function drawDimLine(ctx, x1, y1, x2, y2, label, color, pal, labelOffset = 0) {
+    function drawDimLine(ctx, x1, y1, x2, y2, label, color, pal, labelOffset = 0, bounds = null) {
       ctx.save();
       ctx.strokeStyle = color;
       ctx.fillStyle = color;
@@ -1926,7 +1990,7 @@
       if (label) {
         const mx = (x1 + x2) / 2;
         const my = (y1 + y2) / 2 + labelOffset;
-        drawPillLabel(ctx, label, mx, my, color, pal, 10);
+        drawPillLabel(ctx, label, mx, my, color, pal, 10, bounds);
       }
       ctx.restore();
     }
@@ -1995,40 +2059,57 @@
       ctx.stroke();
       ctx.restore();
 
-      // Projector footprints
-      res.rigPoints.forEach((p, i) => {
-        const col = pal.channels[i % pal.channels.length];
-        const rx = wx(p.leftMeters);
-        const ry = wy(p.topFromBottomMeters);
-        const rw = res.projImageWidthMeters * scale;
-        const rh = res.projImageHeightMeters * scale;
-        const isSel = selectedIdx === p.index;
-        hitRegions.push({ index: p.index, x: rx, y: ry, w: rw, h: rh });
+      // Projector footprints + collision-safe per-row labels
+      const frontRow0 = res.rigPoints.filter((pt) => pt.row === 0).sort((a, b) => a.col - b.col);
+      const frontSpacingPx = frontRow0.length >= 2 ? Math.abs(wx(frontRow0[1].centerXMeters) - wx(frontRow0[0].centerXMeters)) : sw;
+      const showFrontStackSuffix = frontSpacingPx >= 64;
+      const frontTagFont = frontSpacingPx < 48 ? 8.5 : 10;
 
-        ctx.fillStyle = col + (isSel ? '30' : '16');
-        ctx.fillRect(rx, ry, rw, rh);
-        ctx.strokeStyle = col;
-        ctx.lineWidth = isSel ? 2.6 : 1.5;
-        ctx.strokeRect(rx, ry, rw, rh);
+      for (let r = 0; r < cfg.rows; r++) {
+        const rowPts = res.rigPoints.filter((pt) => pt.row === r).sort((a, b) => a.col - b.col);
+        const tagSlots = rowPts.map((p) => {
+          const stackSuffix = !showFrontStackSuffix || cfg.stackingMode === 'SINGLE'
+            ? ''
+            : (cfg.stackingMode === 'DOUBLE_STACK' ? ' ×2' : ' L+R');
+          const lbl = `${p.label}${stackSuffix}`;
+          return { desiredCx: wx(p.centerXMeters), halfW: measurePillWidth(ctx, lbl, frontTagFont) / 2, lbl };
+        });
+        const resolvedTagX = resolveHorizontalSlots(tagSlots, 8, w - 8, 5);
 
-        // Lens optical center crosshair
-        const cx = wx(p.centerXMeters), cy = wy(p.centerYMeters);
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(cx - 8, cy); ctx.lineTo(cx + 8, cy);
-        ctx.moveTo(cx, cy - 8); ctx.lineTo(cx, cy + 8);
-        ctx.stroke();
+        rowPts.forEach((p, idx) => {
+          const col = pal.channels[(p.index - 1) % pal.channels.length];
+          const rx = wx(p.leftMeters);
+          const ry = wy(p.topFromBottomMeters);
+          const rw = res.projImageWidthMeters * scale;
+          const rh = res.projImageHeightMeters * scale;
+          const isSel = selectedIdx === p.index;
+          hitRegions.push({ index: p.index, x: rx, y: ry, w: rw, h: rh });
 
-        const stackSuffix = cfg.stackingMode === 'SINGLE' ? '' : (cfg.stackingMode === 'DOUBLE_STACK' ? ' ×2' : ' L+R');
-        drawPillLabel(ctx, `${p.label}${stackSuffix}`, cx, cy - 16, col, pal, 10);
-      });
+          ctx.fillStyle = col + (isSel ? '30' : '16');
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = isSel ? 2.6 : 1.5;
+          ctx.strokeRect(rx, ry, rw, rh);
+
+          // Lens optical center crosshair
+          const cx = wx(p.centerXMeters), cy = wy(p.centerYMeters);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(cx - 8, cy); ctx.lineTo(cx + 8, cy);
+          ctx.moveTo(cx, cy - 8); ctx.lineTo(cx, cy + 8);
+          ctx.stroke();
+
+          drawPillLabel(ctx, tagSlots[idx].lbl, resolvedTagX[idx], cy - 16, col, pal, frontTagFont);
+        });
+      }
 
       // Blend overlap zones
       if (showBlend && cfg.cols > 1 && res.hBlendWidthMeters > 0.005) {
+        const blendBadges = [];
         for (let r = 0; r < cfg.rows; r++) {
           const rowPts = res.rigPoints.filter((pt) => pt.row === r).sort((a, b) => a.col - b.col);
           for (let c = 0; c < rowPts.length - 1; c++) {
@@ -2042,10 +2123,24 @@
               ctx.lineWidth = 1;
               ctx.strokeRect(bx1, by, bx2 - bx1, bh);
               if (r === 0 && showDims) {
-                drawPillLabel(ctx, `${res.hBlendPercent.toFixed(1)}% · ${res.hBlendPixels}px`, (bx1 + bx2) / 2, by + bh * 0.5, pal.amber, pal, 9);
+                const lbl = frontSpacingPx >= 95
+                  ? `${res.hBlendPercent.toFixed(1)}% · ${res.hBlendPixels}px`
+                  : `${res.hBlendPixels}px`;
+                blendBadges.push({
+                  desiredCx: (bx1 + bx2) / 2,
+                  halfW: measurePillWidth(ctx, lbl, 8.5) / 2,
+                  lbl,
+                  y: by + Math.min(bh - 12, Math.max(bh * 0.66, bh * 0.5 + 14)),
+                });
               }
             }
           }
+        }
+        if (blendBadges.length) {
+          const resolvedBX = resolveHorizontalSlots(blendBadges, 8, w - 8, 5);
+          blendBadges.forEach((b, idx) => {
+            drawPillLabel(ctx, b.lbl, resolvedBX[idx], b.y, pal.amber, pal, 8.5);
+          });
         }
       }
       if (showBlend && cfg.rows > 1 && res.vBlendHeightMeters > 0.005) {
@@ -2063,15 +2158,22 @@
       }
 
       // Horizontal overshoot spill indicators
+      const topOverlayPills = [];
       if (res.horizontalOvershootLeftMeters > 0.01) {
         const ox1 = wx(-res.horizontalOvershootLeftMeters), ox2 = sx;
         drawHatchRect(ctx, ox1, sy, ox2 - ox1, sh, pal.red);
-        if (showDims) drawPillLabel(ctx, `OVS ${UnitFormatter.formatLengthCompact(res.horizontalOvershootLeftMeters, unit)}`, (ox1 + ox2) / 2, sy - 14, pal.red, pal, 9);
+        if (showDims) {
+          const lbl = `OVS ${UnitFormatter.formatLengthCompact(res.horizontalOvershootLeftMeters, unit)}`;
+          topOverlayPills.push({ desiredCx: (ox1 + ox2) / 2, halfW: measurePillWidth(ctx, lbl, 8.5) / 2, lbl, color: pal.red });
+        }
       }
       if (res.horizontalOvershootRightMeters > 0.01) {
         const ox1 = sx + sw, ox2 = wx(cfg.screenWidthMeters + res.horizontalOvershootRightMeters);
         drawHatchRect(ctx, ox1, sy, ox2 - ox1, sh, pal.red);
-        if (showDims) drawPillLabel(ctx, `OVS ${UnitFormatter.formatLengthCompact(res.horizontalOvershootRightMeters, unit)}`, (ox1 + ox2) / 2, sy - 14, pal.red, pal, 9);
+        if (showDims) {
+          const lbl = `OVS ${UnitFormatter.formatLengthCompact(res.horizontalOvershootRightMeters, unit)}`;
+          topOverlayPills.push({ desiredCx: (ox1 + ox2) / 2, halfW: measurePillWidth(ctx, lbl, 8.5) / 2, lbl, color: pal.red });
+        }
       }
 
       // Bold screen outline on top
@@ -2080,30 +2182,50 @@
       ctx.strokeRect(sx, sy, sw, sh);
 
       if (showDims) {
-        // Screen Width top callout
-        drawDimLine(ctx, sx, Math.max(20, sy - 26), sx + sw, Math.max(20, sy - 26), `SCREEN W: ${UnitFormatter.formatLength(cfg.screenWidthMeters, unit)}`, pal.cyan, pal);
+        const dimBounds = { minX: 8, maxX: w - 8 };
+        // Screen Width top callout (resolve alongside any OVS pills if they sit near the same row)
+        const topDimY = Math.max(24, sy - 26);
+        drawDimLine(ctx, sx, topDimY, sx + sw, topDimY, `SCREEN W: ${UnitFormatter.formatLength(cfg.screenWidthMeters, unit)}`, pal.cyan, pal, 0, dimBounds);
+        if (topOverlayPills.length) {
+          const ovY = sy + 12;
+          const resolvedOvX = resolveHorizontalSlots(topOverlayPills, 8, w - 8, 5);
+          topOverlayPills.forEach((p, i) => drawPillLabel(ctx, p.lbl, resolvedOvX[i], ovY, p.color, pal, 8.5));
+        }
+
         // Screen Height left callout
         const lx = Math.max(22, sx - 24);
         drawDimLine(ctx, lx, sy, lx, sy + sh, '', pal.cyan, pal);
-        ctx.save();
-        ctx.translate(lx - 10, sy + sh / 2);
-        ctx.rotate(-Math.PI / 2);
-        drawPillLabel(ctx, `H: ${UnitFormatter.formatLengthCompact(cfg.screenHeightMeters, unit)}`, 0, 0, pal.cyan, pal, 9);
-        ctx.restore();
+        const hLbl = `H: ${UnitFormatter.formatLengthCompact(cfg.screenHeightMeters, unit)}`;
+        if (sh >= measurePillWidth(ctx, hLbl, 9) + 6) {
+          ctx.save();
+          ctx.translate(lx - 10, sy + sh / 2);
+          ctx.rotate(-Math.PI / 2);
+          drawPillLabel(ctx, hLbl, 0, 0, pal.cyan, pal, 9);
+          ctx.restore();
+        } else {
+          drawPillLabel(ctx, hLbl, Math.max(measurePillWidth(ctx, hLbl, 8.5) / 2 + 6, lx - 10), Math.max(24, sy - 10), pal.cyan, pal, 8.5, dimBounds);
+        }
 
         // Bottom: single projector image width + total canvas resolution
         const firstP = res.rigPoints[0];
         if (firstP) {
-          const by = Math.min(h - 20, sy + sh + 26);
-          drawDimLine(ctx, wx(firstP.leftMeters), by, wx(firstP.rightMeters), by, `P1 IMG: ${UnitFormatter.formatLength(res.projImageWidthMeters, unit)}`, pal.muted, pal);
+          const by = Math.min(h - 16, sy + sh + 26);
+          drawDimLine(ctx, wx(firstP.leftMeters), by, wx(firstP.rightMeters), by, `P1 IMG: ${UnitFormatter.formatLength(res.projImageWidthMeters, unit)}`, pal.muted, pal, 0, dimBounds);
         }
       }
 
-      // Title watermark
-      ctx.fillStyle = pal.muted;
-      ctx.font = `600 10px 'JetBrains Mono', monospace`;
-      ctx.textAlign = 'left';
-      ctx.fillText(`FRONT ELEVATION · ${res.compositeResWidth}×${res.compositeResHeight} px (${res.totalMegapixels.toFixed(1)} MP)`, 10, 14);
+      // Title watermark (fitted to canvas width)
+      drawFittedText(
+        ctx,
+        `FRONT ELEVATION · ${res.compositeResWidth}×${res.compositeResHeight} px (${res.totalMegapixels.toFixed(1)} MP)`,
+        10,
+        14,
+        w - 20,
+        600,
+        10,
+        pal.muted,
+        'left'
+      );
       return hitRegions;
     }
 
@@ -2238,6 +2360,7 @@
       ctx.font = `600 ${isPrint ? 8.5 : 10}px 'JetBrains Mono', monospace`;
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
+      let lastRulerLabelY = -Infinity;
       for (let k = 0; k <= maxTickIdx; k++) {
         const yTick = wy(k * stepMeters);
         if (yTick > h - 10) break;
@@ -2248,7 +2371,10 @@
         ctx.moveTo(rulerX, yTick);
         ctx.lineTo(rulerX + 7, yTick);
         ctx.stroke();
-        ctx.fillText(`${k * stepDisplay} ${unitTag}`, rulerX - 5, yTick);
+        if (yTick - lastRulerLabelY >= 13) {
+          ctx.fillText(`${k * stepDisplay} ${unitTag}`, rulerX - 5, yTick);
+          lastRulerLabelY = yTick;
+        }
 
         // Minor quarter/half ticks between major ticks when space allows
         if (k < maxTickIdx && stepPx >= 28) {
@@ -2279,7 +2405,6 @@
       ctx.lineTo(clX, Math.min(h - 14, py + 34));
       ctx.stroke();
       ctx.restore();
-      drawPillLabel(ctx, 'CL', clX, sy - 17, pal.cyan, pal, 9);
 
       // 4. Min/Max Lens Zoom Window (translucent green band, red if out of range)
       const isZoomBand = !cfg.projector.isGeneric && cfg.selectedLens && !cfg.selectedLens.isCustomLens && Math.abs(res.maxThrowMeters - res.minThrowMeters) > 0.05;
@@ -2302,14 +2427,29 @@
 
       // 5. Optical Throw Cones & Projector Bodies
       const isSideConverge = cfg.stackingMode === 'SIDE_CONVERGE';
+      const minProjGapPx = topRow.length >= 2
+        ? Math.min(...topRow.slice(1).map((p, idx) => Math.abs(wx(p.centerXMeters) - wx(topRow[idx].centerXMeters))))
+        : 120;
       const pairHalfPx = isSideConverge
-        ? Math.max(9, Math.min(20, (res.sideConvergePairSpacingMeters > 0 ? res.sideConvergePairSpacingMeters * scale : 18) / 2))
+        ? Math.max(5, Math.min(20, minProjGapPx * 0.28, (res.sideConvergePairSpacingMeters > 0 ? res.sideConvergePairSpacingMeters * scale : 18) / 2))
         : 0;
-      const bodyW = isPrint ? 16 : 20;
-      const bodyH = isPrint ? 12 : 16;
-      const lensW = isPrint ? 8 : 10;
+      const bodyW = Math.min(isPrint ? 16 : 20, Math.max(9, minProjGapPx * 0.7));
+      const bodyH = isPrint ? 12 : 15;
+      const lensW = Math.min(isPrint ? 8 : 10, Math.max(4, bodyW * 0.48));
       const lensH = isPrint ? 4 : 5;
       const lensTipY = py - lensH;
+      const showTopStackSuffix = minProjGapPx >= 52;
+      const topLabelFont = isPrint ? 8 : 9;
+      const labelMinX = padL + 4;
+      const labelMaxX = w - 10;
+
+      const projLabelSlots = topRow.map((p) => {
+        const lbl = !showTopStackSuffix || cfg.stackingMode === 'SINGLE'
+          ? p.label
+          : (cfg.stackingMode === 'DOUBLE_STACK' ? `${p.label} ×2` : `${p.label} L+R`);
+        return { desiredCx: wx(p.centerXMeters), halfW: measurePillWidth(ctx, lbl, topLabelFont) / 2, lbl };
+      });
+      const resolvedProjLabelX = resolveHorizontalSlots(projLabelSlots, labelMinX, labelMaxX, 5);
 
       topRow.forEach((p, i) => {
         const col = pal.channels[i % pal.channels.length];
@@ -2346,7 +2486,7 @@
           ctx.restore();
 
           // Dual chassis boxes + protruding lenses
-          const subW = 13, subH = 12;
+          const subW = Math.min(13, Math.max(6, pairHalfPx * 1.4)), subH = 12;
           [pLeftX, pRightX].forEach((ux) => {
             ctx.fillStyle = isSel ? col : pal.badgeBg;
             ctx.strokeStyle = col;
@@ -2356,7 +2496,7 @@
             ctx.fill();
             ctx.stroke();
             ctx.fillStyle = col;
-            ctx.fillRect(ux - 3, lensTipY, 6, lensH);
+            ctx.fillRect(ux - Math.min(3, subW * 0.35), lensTipY, Math.min(6, subW * 0.7), lensH);
           });
 
           // Average pair midpoint tick
@@ -2365,7 +2505,6 @@
           ctx.beginPath();
           ctx.moveTo(px, py - 5); ctx.lineTo(px, py + subH + 3);
           ctx.stroke();
-          drawPillLabel(ctx, `${p.label} L+R`, px, py + subH + 14, col, pal, 9);
         } else {
           // Single or Double Stack cone with subtle beam gradient
           const grad = ctx.createLinearGradient(px, lensTipY, px, sy);
@@ -2407,10 +2546,19 @@
           ctx.beginPath();
           ctx.roundRect(px - lensW / 2, lensTipY, lensW, lensH, 1.5);
           ctx.fill();
-
-          const lbl = cfg.stackingMode === 'DOUBLE_STACK' ? `${p.label} ×2` : p.label;
-          drawPillLabel(ctx, lbl, px, py + bodyH + 13, col, pal, 9);
         }
+
+        const labelY = Math.min(h - 32, py + bodyH + 14);
+        const placedX = resolvedProjLabelX[i];
+        if (Math.abs(placedX - px) > 4) {
+          ctx.strokeStyle = col + '88';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(px, py + bodyH + 1);
+          ctx.lineTo(placedX, labelY - 7);
+          ctx.stroke();
+        }
+        drawPillLabel(ctx, projLabelSlots[i].lbl, placedX, labelY, col, pal, topLabelFont);
       });
 
       // 6. Screen Plane Bar & Blend Seams on top of cones
@@ -2456,11 +2604,49 @@
         }
       }
 
-      // 7. Engineering Dimension Callouts (Option 3 style)
+      // 7. Engineering Dimension Callouts (collision-resolved)
+      const topRowPills = [{ desiredCx: clX, halfW: measurePillWidth(ctx, 'CL', 8.5) / 2, lbl: 'CL', color: pal.cyan, isDim: false }];
+      if (showDims && topRow.length) {
+        const p0x = wx(topRow[0].centerXMeters);
+        if (Math.abs(p0x - sx1) > 4) {
+          const edgeLbl = `EDGE: ${UnitFormatter.formatLengthCompact(res.leftOuterLensToEdgeMeters, unit)}`;
+          topRowPills.unshift({
+            desiredCx: (sx1 + p0x) / 2,
+            halfW: measurePillWidth(ctx, edgeLbl, 8.5) / 2,
+            lbl: edgeLbl,
+            color: pal.green,
+            isDim: true,
+            x1: sx1,
+            x2: p0x,
+          });
+        }
+      }
+      const topPillY = Math.max(26, sy - 16);
+      const resolvedTopRowX = resolveHorizontalSlots(topRowPills, labelMinX, labelMaxX, 6);
+      topRowPills.forEach((item, idx) => {
+        if (item.isDim) {
+          const lx = Math.min(item.x1, item.x2), rx = Math.max(item.x1, item.x2);
+          ctx.strokeStyle = item.color;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(lx, topPillY); ctx.lineTo(rx, topPillY);
+          ctx.moveTo(lx, topPillY - 3.5); ctx.lineTo(lx, topPillY + 3.5);
+          ctx.moveTo(rx, topPillY - 3.5); ctx.lineTo(rx, topPillY + 3.5);
+          const pL = resolvedTopRowX[idx] - item.halfW;
+          const pR = resolvedTopRowX[idx] + item.halfW;
+          if (pR < lx) { ctx.moveTo(pR, topPillY); ctx.lineTo(lx, topPillY); }
+          else if (pL > rx) { ctx.moveTo(rx, topPillY); ctx.lineTo(pL, topPillY); }
+          ctx.stroke();
+        }
+        drawPillLabel(ctx, item.lbl, resolvedTopRowX[idx], topPillY, item.color, pal, 8.5);
+      });
+
       if (showDims) {
         const dimColor = res.isThrowWithinLensRange ? pal.amber : pal.red;
-        // Right-side vertical THROW dimension line from d=0 screen plane to active lens tip
-        const tx = Math.min(w - (isNarrow ? 34 : 58), sx2 + 24);
+        const throwFont = isPrint ? 8.5 : 9.5;
+        const throwLbl = `THROW: ${UnitFormatter.formatLength(res.activeThrowMeters, unit)}`;
+        const throwW = measurePillWidth(ctx, throwLbl, throwFont);
+        const tx = Math.min(w - 14, Math.max(sx2 + 16, Math.min(w - throwW / 2 - 10, sx2 + 24)));
         ctx.strokeStyle = dimColor;
         ctx.lineWidth = 1.25;
         ctx.beginPath();
@@ -2469,45 +2655,27 @@
         ctx.moveTo(tx - 5, py); ctx.lineTo(tx + 5, py);
         ctx.stroke();
 
-        // Horizontal THROW callout pill on the right dimension line
-        const throwLbl = `THROW: ${UnitFormatter.formatLength(res.activeThrowMeters, unit)}`;
-        const throwPillX = Math.min(w - 58, Math.max(tx, sx2 + 48));
-        drawPillLabel(ctx, throwLbl, throwPillX, (sy + py) / 2, dimColor, pal, isPrint ? 8.5 : 9.5);
+        const throwPillX = clamp(Math.max(tx, sx2 + 12 + throwW / 2), padL + throwW / 2 + 6, w - throwW / 2 - 8);
+        drawPillLabel(ctx, throwLbl, throwPillX, Math.max(sy + 14, (sy + py) / 2), dimColor, pal, throwFont);
 
         // Lens-to-lens spacing callout (LENS C-C / AVG PAIR)
-        const trackY = Math.min(h - 14, py + bodyH + 34);
+        const trackY = Math.min(h - 12, py + bodyH + 34);
         if (topRow.length > 1) {
           const p0x = wx(topRow[0].centerXMeters), p1x = wx(topRow[1].centerXMeters);
           const spLbl = isSideConverge
             ? `AVG PAIR: ${UnitFormatter.formatLength(res.centerSpacingXMeters, unit)}`
             : `LENS C-C: ${UnitFormatter.formatLength(res.centerSpacingXMeters, unit)}`;
-          drawDimLine(ctx, p0x, trackY, p1x, trackY, spLbl, pal.amber, pal);
-        }
-
-        // Outer lens to screen edge callout (EDGE)
-        if (topRow.length) {
-          const p0x = wx(topRow[0].centerXMeters);
-          if (Math.abs(p0x - sx1) > 22) {
-            drawDimLine(ctx, sx1, sy - 16, p0x, sy - 16, `EDGE: ${UnitFormatter.formatLengthCompact(res.leftOuterLensToEdgeMeters, unit)}`, pal.green, pal);
-          }
+          drawDimLine(ctx, p0x, trackY, p1x, trackY, spLbl, pal.amber, pal, 0, { minX: labelMinX, maxX: labelMaxX });
         }
       }
 
-      // 8. Top-left title & Top-right Scale Legend Badge (SCALE: 1 SQ = 10 FT)
-      const modeTag = isSideConverge
-        ? '1:1 THROW PLAN · SIDE CONVERGE (AVG PAIR)'
-        : `1:1 TRUE-SCALE THROW PLAN · ${UnitFormatter.formatRatio(res.activeThrowRatio)}`;
-      ctx.fillStyle = pal.muted;
-      ctx.font = `600 ${isPrint ? 9 : 10}px 'JetBrains Mono', monospace`;
-      ctx.textAlign = 'left';
-      ctx.fillText(modeTag, 10, 14);
-
+      // 8. Top-right Scale Legend Badge first, then fitted Top-left title so they never overlap
       const scaleText = `SCALE: 1 SQ = ${stepDisplay} ${unitTag.toUpperCase()}`;
       ctx.font = `700 ${isPrint ? 8.5 : 9.5}px 'JetBrains Mono', monospace`;
       const sw = ctx.measureText(scaleText).width + 14;
       const sh = 18;
       const bx = w - sw - 10;
-      const by = 6;
+      const by = 4;
       ctx.fillStyle = pal.badgeBg + 'EE';
       ctx.strokeStyle = pal.border;
       ctx.lineWidth = 1;
@@ -2520,6 +2688,11 @@
       ctx.textBaseline = 'middle';
       ctx.fillText(scaleText, bx + sw / 2, by + sh / 2 + 0.5);
       ctx.textBaseline = 'alphabetic';
+
+      const modeTag = isSideConverge
+        ? '1:1 THROW PLAN · SIDE CONVERGE (AVG PAIR)'
+        : `1:1 TRUE-SCALE THROW PLAN · ${UnitFormatter.formatRatio(res.activeThrowRatio)}`;
+      drawFittedText(ctx, modeTag, 10, 15, Math.max(50, bx - 18), 600, isPrint ? 9 : 10, pal.muted, 'left');
 
       return hitRegions;
     }
@@ -2611,6 +2784,7 @@
       ctx.font = `600 ${isPrint ? 8.5 : 9.5}px 'JetBrains Mono', monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'top';
+      let lastTickRight = -Infinity;
       for (let k = 0; k <= maxTickIdx; k++) {
         const tx = wx(k * stepMeters);
         if (tx > w - 14) break;
@@ -2619,7 +2793,12 @@
         ctx.beginPath();
         ctx.moveTo(tx, rulerY - 5); ctx.lineTo(tx, rulerY + 2);
         ctx.stroke();
-        ctx.fillText(`${k * stepDisplay} ${unitTag}`, tx, rulerY + 4);
+        const tickLbl = `${k * stepDisplay} ${unitTag}`;
+        const halfW = ctx.measureText(tickLbl).width / 2;
+        if (tx - halfW >= lastTickRight + 6 && tx + halfW <= w - 4) {
+          ctx.fillText(tickLbl, tx, rulerY + 4);
+          lastTickRight = tx + halfW;
+        }
       }
       ctx.textBaseline = 'alphabetic';
 
@@ -2721,26 +2900,39 @@
       ctx.moveTo(sx, sTopY); ctx.lineTo(sx, sBotY);
       ctx.stroke();
 
-      // 7. Dimension Callouts
+      // 7. Dimension Callouts (collision-resolved)
       if (showDims) {
+        const dimBounds = { minX: 8, maxX: w - 8 };
         const throwDimY = Math.min(gridBottom - 12, Math.max(sBotY + 20, midY + scrH * scale / 2 + 18));
         const dimCol = res.isThrowWithinLensRange ? pal.amber : pal.red;
-        drawDimLine(ctx, sx, throwDimY, px, throwDimY, `THROW: ${UnitFormatter.formatLength(res.activeThrowMeters, unit)}`, dimCol, pal);
+        drawDimLine(ctx, sx, throwDimY, px, throwDimY, `THROW: ${UnitFormatter.formatLength(res.activeThrowMeters, unit)}`, dimCol, pal, 0, dimBounds);
 
-        // Screen height on left
+        // Screen height indicator bar on left
         drawDimLine(ctx, sx - 18, sTopY, sx - 18, sBotY, '', pal.cyan, pal);
-        drawPillLabel(ctx, `SCR H ${UnitFormatter.formatLengthCompact(cfg.screenHeightMeters, unit)}`, Math.max(38, sx - 18), Math.max(gridTop + 12, sTopY - 14), pal.cyan, pal, isPrint ? 8 : 9);
+
+        // Resolve top pills (SCR H + V-SHIFT) so they never overlap even at short throw
+        const sidePillFont = isPrint ? 8 : 9;
+        const topSideY = Math.max(gridTop + 12, sTopY - 14);
+        const scrHLbl = `SCR H ${UnitFormatter.formatLengthCompact(cfg.screenHeightMeters, unit)}`;
+        const topSidePills = [
+          { desiredCx: Math.max(38, sx - 18), halfW: measurePillWidth(ctx, scrHLbl, sidePillFont) / 2, lbl: scrHLbl, color: pal.cyan },
+        ];
         if (showShift) {
-          drawPillLabel(ctx, `V-SHIFT ±${UnitFormatter.formatLengthCompact(res.vShiftTravelMeters, unit)}`, Math.min(w - 68, (sx + px) / 2), Math.max(gridTop + 12, sTopY - 14), pal.green, pal, isPrint ? 8 : 9);
+          const shiftLbl = `V-SHIFT ±${UnitFormatter.formatLengthCompact(res.vShiftTravelMeters, unit)}`;
+          topSidePills.push({
+            desiredCx: (sx + px) / 2,
+            halfW: measurePillWidth(ctx, shiftLbl, sidePillFont) / 2,
+            lbl: shiftLbl,
+            color: pal.green,
+          });
         }
+        const resolvedTopSideX = resolveHorizontalSlots(topSidePills, 8, w - 8, 6);
+        topSidePills.forEach((p, i) => {
+          drawPillLabel(ctx, p.lbl, resolvedTopSideX[i], topSideY, p.color, pal, sidePillFont);
+        });
       }
 
-      // 8. Top-left title & Top-right Scale Legend Badge
-      ctx.fillStyle = pal.muted;
-      ctx.font = `600 ${isPrint ? 9 : 10}px 'JetBrains Mono', monospace`;
-      ctx.textAlign = 'left';
-      ctx.fillText(`1:1 SIDE CONE (CENTER-AXIS) · V-FOV ${res.vFovDegrees.toFixed(1)}° · ${UnitFormatter.formatRatio(res.activeThrowRatio)}`, 10, 14);
-
+      // 8. Top-right Scale Legend Badge first, then fitted Top-left title so they never overlap
       const scaleText = `SCALE: 1 SQ = ${stepDisplay} ${unitTag.toUpperCase()}`;
       ctx.font = `700 ${isPrint ? 8.5 : 9.5}px 'JetBrains Mono', monospace`;
       const sw = ctx.measureText(scaleText).width + 14;
@@ -2759,6 +2951,18 @@
       ctx.textBaseline = 'middle';
       ctx.fillText(scaleText, bx + sw / 2, by + sh / 2 + 0.5);
       ctx.textBaseline = 'alphabetic';
+
+      drawFittedText(
+        ctx,
+        `1:1 SIDE CONE (CENTER-AXIS) · V-FOV ${res.vFovDegrees.toFixed(1)}° · ${UnitFormatter.formatRatio(res.activeThrowRatio)}`,
+        10,
+        14,
+        Math.max(50, bx - 18),
+        600,
+        isPrint ? 9 : 10,
+        pal.muted,
+        'left'
+      );
 
       return [];
     }

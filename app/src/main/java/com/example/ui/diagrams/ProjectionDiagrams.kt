@@ -386,55 +386,115 @@ private fun FrontBlendElevationCanvas(
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f)),
         )
 
-        result.rigPoints.forEach { rig ->
-            val cx = toScreenX(rig.centerXMeters)
-            val cy = toScreenY(rig.centerYMeters)
-            val isSelected = selectedProjectorIndex == rig.index
-            val chColor = ProjectorChannelColors[(rig.index - 1) % ProjectorChannelColors.size]
+        val bottomRowAll = result.rigPoints.filter { it.row == config.rows - 1 }.sortedBy { it.col }
+        val zoneSpacingPx = if (bottomRowAll.size >= 2) {
+            abs(toScreenX(bottomRowAll[1].centerXMeters) - toScreenX(bottomRowAll[0].centerXMeters)).coerceAtLeast(1f)
+        } else {
+            screenPxW
+        }
+        val showFrontStackSuffix = zoneSpacingPx >= 58.dp.toPx()
 
-            if (showCenterMarks) {
-                val cross = 5.dp.toPx()
-                drawLine(chColor, Offset(cx - cross, cy), Offset(cx + cross, cy), strokeWidth = 1.3.dp.toPx())
-                drawLine(chColor, Offset(cx, cy - cross), Offset(cx, cy + cross), strokeWidth = 1.3.dp.toPx())
-                if (rig.row == config.rows - 1) {
-                    drawLine(
-                        color = chColor.copy(alpha = 0.38f),
-                        start = Offset(cx, originY + screenPxH),
-                        end = Offset(cx, originY + screenPxH + 54.dp.toPx()),
-                        strokeWidth = 0.9.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f)),
-                    )
-                    labelPaint.color = chColor.toArgb()
-                    labelPaint.textSize = if (config.cols > 4) 7.5.dp.toPx() else 8.5.dp.toPx()
-                    labelPaint.isFakeBoldText = false
-                    val offsetText = UnitFormatter.formatCenterOffsetCompact(rig.offsetFromCenterXMeters, unit)
-                    drawContext.canvas.nativeCanvas.drawText(
-                        offsetText,
-                        cx,
-                        originY + screenPxH + 66.dp.toPx(),
-                        labelPaint,
+        result.rigPoints.groupBy { it.row }.forEach { (rowIdx, rowRigs) ->
+            val sortedRow = rowRigs.sortedBy { it.col }
+            val tagSize = if (config.cols > 5 || zoneSpacingPx < 44.dp.toPx()) 8.5.dp.toPx() else 10.5.dp.toPx()
+            labelPaint.textSize = tagSize
+            val tagSlots = sortedRow.map { rig ->
+                val frontTag = if (showFrontStackSuffix) {
+                    when (config.stackingMode) {
+                        StackingMode.SINGLE -> rig.label
+                        StackingMode.DOUBLE_STACK -> "${rig.label} (2×)"
+                        StackingMode.SIDE_CONVERGE -> "${rig.label} (L+R)"
+                    }
+                } else {
+                    rig.label
+                }
+                DiagramLabelSlot(
+                    desiredCx = toScreenX(rig.centerXMeters),
+                    halfW = labelPaint.measureText(frontTag) / 2f + 2.dp.toPx(),
+                    text = frontTag,
+                )
+            }
+            val resolvedTagX = resolveDiagramHorizontalCenters(
+                slots = tagSlots,
+                minX = 8.dp.toPx(),
+                maxX = size.width - 8.dp.toPx(),
+                minGap = 4.dp.toPx(),
+            )
+
+            val offsetSlots = if (showCenterMarks && rowIdx == config.rows - 1) {
+                labelPaint.textSize = if (config.cols > 4) 7.5.dp.toPx() else 8.5.dp.toPx()
+                sortedRow.map { rig ->
+                    val txt = UnitFormatter.formatCenterOffsetCompact(rig.offsetFromCenterXMeters, unit)
+                    DiagramLabelSlot(
+                        desiredCx = toScreenX(rig.centerXMeters),
+                        halfW = labelPaint.measureText(txt) / 2f + 2.dp.toPx(),
+                        text = txt,
                     )
                 }
+            } else {
+                emptyList()
+            }
+            val totalOffsetW = offsetSlots.sumOf { (it.halfW * 2f).toDouble() }.toFloat() + max(0, offsetSlots.size - 1) * 4.dp.toPx()
+            val canDrawAllOffsets = offsetSlots.isNotEmpty() && totalOffsetW <= (size.width - 16.dp.toPx())
+            val resolvedOffsetX = if (canDrawAllOffsets) {
+                resolveDiagramHorizontalCenters(
+                    slots = offsetSlots,
+                    minX = 8.dp.toPx(),
+                    maxX = size.width - 8.dp.toPx(),
+                    minGap = 4.dp.toPx(),
+                )
+            } else {
+                FloatArray(0)
             }
 
-            labelPaint.color = if (isSelected) colorScheme.onSurface.toArgb() else chColor.toArgb()
-            labelPaint.textSize = if (config.cols > 5) 9.dp.toPx() else 11.dp.toPx()
-            labelPaint.isFakeBoldText = isSelected
-            val labelY = if (showCenterMarks) cy - 8.dp.toPx() else cy + 4.dp.toPx()
-            val frontTag = when (config.stackingMode) {
-                StackingMode.SINGLE -> rig.label
-                StackingMode.DOUBLE_STACK -> "${rig.label} (2×)"
-                StackingMode.SIDE_CONVERGE -> "${rig.label} (L+R)"
+            sortedRow.forEachIndexed { idx, rig ->
+                val cx = toScreenX(rig.centerXMeters)
+                val cy = toScreenY(rig.centerYMeters)
+                val isSelected = selectedProjectorIndex == rig.index
+                val chColor = ProjectorChannelColors[(rig.index - 1) % ProjectorChannelColors.size]
+
+                if (showCenterMarks) {
+                    val cross = 5.dp.toPx()
+                    drawLine(chColor, Offset(cx - cross, cy), Offset(cx + cross, cy), strokeWidth = 1.3.dp.toPx())
+                    drawLine(chColor, Offset(cx, cy - cross), Offset(cx, cy + cross), strokeWidth = 1.3.dp.toPx())
+                    if (rig.row == config.rows - 1) {
+                        drawLine(
+                            color = chColor.copy(alpha = 0.38f),
+                            start = Offset(cx, originY + screenPxH),
+                            end = Offset(cx, (originY + screenPxH + 54.dp.toPx()).coerceAtMost(size.height - 14.dp.toPx())),
+                            strokeWidth = 0.9.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f)),
+                        )
+                        val drawThisOffset = canDrawAllOffsets || idx == 0 || idx == sortedRow.lastIndex || isSelected
+                        if (drawThisOffset && offsetSlots.isNotEmpty()) {
+                            labelPaint.color = chColor.toArgb()
+                            labelPaint.textSize = if (config.cols > 4) 7.5.dp.toPx() else 8.5.dp.toPx()
+                            labelPaint.isFakeBoldText = false
+                            val ox = if (canDrawAllOffsets) resolvedOffsetX[idx] else cx.coerceIn(20.dp.toPx(), size.width - 20.dp.toPx())
+                            drawContext.canvas.nativeCanvas.drawText(
+                                offsetSlots[idx].text,
+                                ox,
+                                (originY + screenPxH + 66.dp.toPx()).coerceAtMost(size.height - 4.dp.toPx()),
+                                labelPaint,
+                            )
+                        }
+                    }
+                }
+
+                labelPaint.color = if (isSelected) colorScheme.onSurface.toArgb() else chColor.toArgb()
+                labelPaint.textSize = tagSize
+                labelPaint.isFakeBoldText = isSelected
+                val labelY = if (showCenterMarks) cy - 8.dp.toPx() else cy + 4.dp.toPx()
+                drawContext.canvas.nativeCanvas.drawText(tagSlots[idx].text, resolvedTagX[idx], labelY, labelPaint)
             }
-            drawContext.canvas.nativeCanvas.drawText(frontTag, cx, labelY, labelPaint)
         }
 
         // Visual CAD dimension tracks below screen for Outer Edge, Closest Lens to Center, and Between Lenses
         if (showCenterMarks) {
-            val bottomRow = result.rigPoints.filter { it.row == config.rows - 1 }.sortedBy { it.col }
+            val bottomRow = bottomRowAll
             if (bottomRow.isNotEmpty()) {
-                val track1Y = originY + screenPxH + 18.dp.toPx()
-                val track2Y = originY + screenPxH + 40.dp.toPx()
+                val track1Y = (originY + screenPxH + 18.dp.toPx()).coerceAtMost(size.height - 34.dp.toPx())
+                val track2Y = (track1Y + 21.dp.toPx()).coerceAtMost(size.height - 14.dp.toPx())
                 val isAsymmetric = abs(result.leftOuterLensToEdgeMeters - result.rightOuterLensToEdgeMeters) > 0.01
 
                 // Left & Right screen edge drop guides
@@ -455,38 +515,22 @@ private fun FrontBlendElevationCanvas(
                     )
                 }
 
-                // 1. Left Outer Lens -> Left Screen Edge (amber)
+                // Track 1: Collision-resolved Edge + CL callouts
+                val track1Specs = mutableListOf<DiagramCalloutSpec>()
                 val firstLensX = toScreenX(bottomRow.first().centerXMeters)
-                if (abs(firstLensX - originX) >= 16.dp.toPx()) {
-                    drawCompactDimensionCallout(
-                        startX = originX,
-                        endX = firstLensX,
-                        y = track1Y,
-                        label = "${if (isAsymmetric) "L-EDGE" else "EDGE"} ${UnitFormatter.formatLengthCompact(abs(result.leftOuterLensToEdgeMeters), unit)}",
-                        lineColor = studioColors.blendAccent,
-                        textColor = studioColors.blendAccent,
-                        bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
-                    )
-                }
-
-                // Right Outer Lens -> Right Screen Edge when asymmetric (amber)
-                if (isAsymmetric && bottomRow.size >= 2) {
-                    val lastLensX = toScreenX(bottomRow.last().centerXMeters)
-                    val rightEdgeX = originX + screenPxW
-                    if (abs(rightEdgeX - lastLensX) >= 16.dp.toPx()) {
-                        drawCompactDimensionCallout(
-                            startX = lastLensX,
-                            endX = rightEdgeX,
-                            y = track1Y,
-                            label = "R-EDGE ${UnitFormatter.formatLengthCompact(abs(result.rightOuterLensToEdgeMeters), unit)}",
+                if (abs(firstLensX - originX) >= 4.dp.toPx()) {
+                    track1Specs.add(
+                        DiagramCalloutSpec(
+                            startX = originX,
+                            endX = firstLensX,
+                            label = "${if (isAsymmetric) "L-EDGE" else "EDGE"} ${UnitFormatter.formatLengthCompact(abs(result.leftOuterLensToEdgeMeters), unit)}",
                             lineColor = studioColors.blendAccent,
                             textColor = studioColors.blendAccent,
                             bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
                         )
-                    }
+                    )
                 }
 
-                // 2. Closest Lens -> Center (CL) (emerald)
                 val targetClLens = if (isAsymmetric) {
                     bottomRow.minByOrNull { abs(it.offsetFromCenterXMeters) }
                 } else {
@@ -494,40 +538,69 @@ private fun FrontBlendElevationCanvas(
                 }
                 if (targetClLens != null && abs(targetClLens.offsetFromCenterXMeters) > 0.005) {
                     val targetX = toScreenX(targetClLens.centerXMeters)
-                    if (abs(targetX - centerLineX) >= 16.dp.toPx()) {
+                    if (abs(targetX - centerLineX) >= 4.dp.toPx()) {
                         val clPrefix = if (!isAsymmetric && config.cols % 2 == 1) "CL→" else "CL"
-                        drawCompactDimensionCallout(
-                            startX = centerLineX,
-                            endX = targetX,
-                            y = track1Y,
-                            label = "$clPrefix ${UnitFormatter.formatLengthCompact(abs(targetClLens.offsetFromCenterXMeters), unit)}",
-                            lineColor = studioColors.nominal,
-                            textColor = studioColors.nominal,
-                            bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                        track1Specs.add(
+                            DiagramCalloutSpec(
+                                startX = centerLineX,
+                                endX = targetX,
+                                label = "$clPrefix ${UnitFormatter.formatLengthCompact(abs(targetClLens.offsetFromCenterXMeters), unit)}",
+                                lineColor = studioColors.nominal,
+                                textColor = studioColors.nominal,
+                                bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                            )
                         )
                     }
                 } else {
-                    drawBadgeText(
-                        text = if (config.stackingMode == StackingMode.SIDE_CONVERGE) "PAIR ON CL" else "ON CL",
-                        center = Offset(centerLineX, track1Y),
-                        bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
-                        borderColor = studioColors.nominal,
-                        textColor = studioColors.nominal,
+                    track1Specs.add(
+                        DiagramCalloutSpec(
+                            startX = centerLineX,
+                            endX = centerLineX,
+                            label = if (config.stackingMode == StackingMode.SIDE_CONVERGE) "PAIR ON CL" else "ON CL",
+                            lineColor = studioColors.nominal,
+                            textColor = studioColors.nominal,
+                            bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                            isBadgeOnly = true,
+                        )
                     )
                 }
 
-                // 3. Distance Between Lenses (cyan) on Track 2
+                if (isAsymmetric && bottomRow.size >= 2) {
+                    val lastLensX = toScreenX(bottomRow.last().centerXMeters)
+                    val rightEdgeX = originX + screenPxW
+                    if (abs(rightEdgeX - lastLensX) >= 4.dp.toPx()) {
+                        track1Specs.add(
+                            DiagramCalloutSpec(
+                                startX = lastLensX,
+                                endX = rightEdgeX,
+                                label = "R-EDGE ${UnitFormatter.formatLengthCompact(abs(result.rightOuterLensToEdgeMeters), unit)}",
+                                lineColor = studioColors.blendAccent,
+                                textColor = studioColors.blendAccent,
+                                bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                            )
+                        )
+                    }
+                }
+                drawDiagramCalloutRow(track1Specs, track1Y, 6.dp.toPx(), size.width - 6.dp.toPx())
+
+                // Track 2: Distance Between Lenses (cyan)
                 if (bottomRow.size >= 2) {
                     val p0x = toScreenX(bottomRow[0].centerXMeters)
                     val p1x = toScreenX(bottomRow[1].centerXMeters)
-                    drawCompactDimensionCallout(
-                        startX = p0x,
-                        endX = p1x,
+                    drawDiagramCalloutRow(
+                        specs = listOf(
+                            DiagramCalloutSpec(
+                                startX = p0x,
+                                endX = p1x,
+                                label = "${if (config.stackingMode == StackingMode.SIDE_CONVERGE) "PAIR Δ" else "LENS Δ"} ${UnitFormatter.formatLengthCompact(result.centerSpacingXMeters, unit)}",
+                                lineColor = colorScheme.primary,
+                                textColor = colorScheme.primary,
+                                bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                            )
+                        ),
                         y = track2Y,
-                        label = "${if (config.stackingMode == StackingMode.SIDE_CONVERGE) "PAIR Δ" else "LENS Δ"} ${UnitFormatter.formatLengthCompact(result.centerSpacingXMeters, unit)}",
-                        lineColor = colorScheme.primary,
-                        textColor = colorScheme.primary,
-                        bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                        minX = 6.dp.toPx(),
+                        maxX = size.width - 6.dp.toPx(),
                     )
                 }
             }
@@ -542,7 +615,7 @@ private fun FrontBlendElevationCanvas(
             textColor = colorScheme.onSurface,
         )
 
-        val dimX = worldOriginX - 14.dp.toPx()
+        val dimX = (worldOriginX - 14.dp.toPx()).coerceAtLeast(18.dp.toPx())
         drawVerticalDimensionLine(
             top = Offset(dimX, originY),
             bottom = Offset(dimX, originY + screenPxH),
@@ -662,6 +735,7 @@ private fun TopDownThrowPlanCanvas(
             end = Offset(rulerX, rulerBottomY),
             strokeWidth = 1.dp.toPx(),
         )
+        var lastRulerLabelY = Float.NEGATIVE_INFINITY
         for (k in 0..maxTickIdx) {
             val yTick = yOf(k * stepMeters)
             if (yTick > size.height - 10.dp.toPx()) break
@@ -671,12 +745,15 @@ private fun TopDownThrowPlanCanvas(
                 end = Offset(rulerX + 5.dp.toPx(), yTick),
                 strokeWidth = 1.dp.toPx(),
             )
-            drawContext.canvas.nativeCanvas.drawText(
-                "${k * stepDisplay} $unitShort",
-                rulerX - 4.dp.toPx(),
-                yTick + rulerPaint.textSize * 0.34f,
-                rulerPaint,
-            )
+            if (yTick - lastRulerLabelY >= 12.dp.toPx()) {
+                drawContext.canvas.nativeCanvas.drawText(
+                    "${k * stepDisplay} $unitShort",
+                    rulerX - 4.dp.toPx(),
+                    yTick + rulerPaint.textSize * 0.34f,
+                    rulerPaint,
+                )
+                lastRulerLabelY = yTick
+            }
             if (k < maxTickIdx && stepPx >= 24.dp.toPx()) {
                 val subs = if (stepPx >= 44.dp.toPx()) 4 else 2
                 for (s in 1 until subs) {
@@ -880,13 +957,65 @@ private fun TopDownThrowPlanCanvas(
             textSize = if (config.cols > 4) 7.5.dp.toPx() else 8.5.dp.toPx()
             color = colorScheme.onSurfaceVariant.toArgb()
         }
-        val noseW = 5.dp.toPx()
-        val pairNoseW = 3.6.dp.toPx()
-        topRow.forEach { rig ->
+        val sortedTopRow = topRow.sortedBy { it.col }
+        val minProjGapPx = if (sortedTopRow.size >= 2) {
+            (0 until sortedTopRow.size - 1).minOf { i ->
+                abs(xOf(sortedTopRow[i + 1].centerXMeters) - xOf(sortedTopRow[i].centerXMeters))
+            }
+        } else {
+            100.dp.toPx()
+        }
+        val effBoxW = min(boxW, (minProjGapPx * 0.72f).coerceAtLeast(8.dp.toPx()))
+        val effPairHalfW = min(pairHalfW, (minProjGapPx * 0.34f).coerceAtLeast(4.dp.toPx()))
+        val effPairGap = min(pairGap, (minProjGapPx * 0.12f).coerceAtLeast(1.2.dp.toPx()))
+        val noseW = min(5.dp.toPx(), effBoxW * 0.42f)
+        val pairNoseW = min(3.6.dp.toPx(), effPairHalfW * 0.5f)
+        val showStackInTopLabel = minProjGapPx >= 42.dp.toPx()
+
+        val labelBoundsMinX = padLeft + 2.dp.toPx()
+        val labelBoundsMaxX = size.width - 8.dp.toPx()
+
+        val topTagSlots = sortedTopRow.map { rig ->
+            val rowSuffix = if (config.rows > 1) "×${config.rows}" else ""
+            val stackSuffix = if (showStackInTopLabel) {
+                when (config.stackingMode) {
+                    StackingMode.SINGLE -> ""
+                    StackingMode.DOUBLE_STACK -> " (2×)"
+                    StackingMode.SIDE_CONVERGE -> " (L+R)"
+                }
+            } else {
+                ""
+            }
+            val text = "${rig.label}$rowSuffix$stackSuffix"
+            DiagramLabelSlot(
+                desiredCx = xOf(rig.centerXMeters),
+                halfW = labelPaint.measureText(text) / 2f + 2.dp.toPx(),
+                text = text,
+            )
+        }
+        val resolvedTagX = resolveDiagramHorizontalCenters(topTagSlots, labelBoundsMinX, labelBoundsMaxX, 4.dp.toPx())
+
+        val offsetSlots = sortedTopRow.map { rig ->
+            val txt = UnitFormatter.formatCenterOffsetCompact(rig.offsetFromCenterXMeters, unit)
+            DiagramLabelSlot(
+                desiredCx = xOf(rig.centerXMeters),
+                halfW = offsetPaint.measureText(txt) / 2f + 2.dp.toPx(),
+                text = txt,
+            )
+        }
+        val totalOffsetW = offsetSlots.sumOf { (it.halfW * 2f).toDouble() }.toFloat() + max(0, offsetSlots.size - 1) * 4.dp.toPx()
+        val drawAllOffsets = offsetSlots.isNotEmpty() && totalOffsetW <= (labelBoundsMaxX - labelBoundsMinX) && minProjGapPx >= 24.dp.toPx()
+        val resolvedOffsetX = if (drawAllOffsets) {
+            resolveDiagramHorizontalCenters(offsetSlots, labelBoundsMinX, labelBoundsMaxX, 4.dp.toPx())
+        } else {
+            FloatArray(0)
+        }
+
+        sortedTopRow.forEachIndexed { idx, rig ->
             val cx = xOf(rig.centerXMeters)
             val chColor = ProjectorChannelColors[(rig.index - 1) % ProjectorChannelColors.size]
             val isSelected = selectedProjectorIndex == rig.index
-            val rect = Rect(cx - boxW / 2f, activeThrowY - boxH / 2f, cx + boxW / 2f, activeThrowY + boxH / 2f)
+            val rect = Rect(cx - effBoxW / 2f, activeThrowY - boxH / 2f, cx + effBoxW / 2f, activeThrowY + boxH / 2f)
             colHitBoxes.add(rig.index to rect.inflate(14.dp.toPx()))
 
             when (config.stackingMode) {
@@ -909,7 +1038,7 @@ private fun TopDownThrowPlanCanvas(
                     )
                 }
                 StackingMode.DOUBLE_STACK -> {
-                    val stackOff = 3.dp.toPx()
+                    val stackOff = 2.6.dp.toPx()
                     drawRect(
                         color = colorScheme.surfaceVariant,
                         topLeft = Offset(rect.left + stackOff, rect.top - stackOff),
@@ -939,20 +1068,20 @@ private fun TopDownThrowPlanCanvas(
                     )
                 }
                 StackingMode.SIDE_CONVERGE -> {
-                    val leftBox = Offset(cx - pairGap / 2f - pairHalfW, activeThrowY - boxH / 2f)
-                    val rightBox = Offset(cx + pairGap / 2f, activeThrowY - boxH / 2f)
-                    val leftLensX = cx - pairGap / 2f - pairHalfW / 2f
-                    val rightLensX = cx + pairGap / 2f + pairHalfW / 2f
+                    val leftBox = Offset(cx - effPairGap / 2f - effPairHalfW, activeThrowY - boxH / 2f)
+                    val rightBox = Offset(cx + effPairGap / 2f, activeThrowY - boxH / 2f)
+                    val leftLensX = cx - effPairGap / 2f - effPairHalfW / 2f
+                    val rightLensX = cx + effPairGap / 2f + effPairHalfW / 2f
                     listOf(leftBox, rightBox).forEach { topLeft ->
                         drawRect(
                             color = if (isSelected) chColor else colorScheme.surfaceVariant,
                             topLeft = topLeft,
-                            size = Size(pairHalfW, boxH),
+                            size = Size(effPairHalfW, boxH),
                         )
                         drawRect(
                             color = chColor,
                             topLeft = topLeft,
-                            size = Size(pairHalfW, boxH),
+                            size = Size(effPairHalfW, boxH),
                             style = Stroke(width = 1.4.dp.toPx()),
                         )
                     }
@@ -984,60 +1113,65 @@ private fun TopDownThrowPlanCanvas(
 
             labelPaint.color = chColor.toArgb()
             labelPaint.isFakeBoldText = isSelected
-            val rowSuffix = if (config.rows > 1) "×${config.rows}" else ""
-            val stackSuffix = when (config.stackingMode) {
-                StackingMode.SINGLE -> ""
-                StackingMode.DOUBLE_STACK -> " (2×)"
-                StackingMode.SIDE_CONVERGE -> " (L+R)"
+            val tx = resolvedTagX[idx]
+            if (abs(tx - cx) > 4.dp.toPx()) {
+                drawLine(
+                    color = chColor.copy(alpha = 0.45f),
+                    start = Offset(cx, activeThrowY + boxH / 2f + 1.dp.toPx()),
+                    end = Offset(tx, activeThrowY + boxH / 2f + 5.dp.toPx()),
+                    strokeWidth = 0.9.dp.toPx(),
+                )
             }
             drawContext.canvas.nativeCanvas.drawText(
-                "${rig.label}$rowSuffix$stackSuffix",
-                cx,
-                activeThrowY + boxH / 2f + 11.dp.toPx(),
+                topTagSlots[idx].text,
+                tx,
+                activeThrowY + boxH / 2f + 12.dp.toPx(),
                 labelPaint,
             )
-            val hOffsetText = UnitFormatter.formatCenterOffsetCompact(rig.offsetFromCenterXMeters, unit)
-            drawContext.canvas.nativeCanvas.drawText(
-                hOffsetText,
-                cx,
-                activeThrowY + boxH / 2f + 21.dp.toPx(),
-                offsetPaint,
-            )
+            if (drawAllOffsets) {
+                drawContext.canvas.nativeCanvas.drawText(
+                    offsetSlots[idx].text,
+                    resolvedOffsetX[idx],
+                    activeThrowY + boxH / 2f + 22.dp.toPx(),
+                    offsetPaint,
+                )
+            }
         }
 
         // Dedicated CAD dimension tracks below the truss for Edge->Outer Lens, CL->Closest Lens, and Lens->Lens
-        val sortedTopRow = topRow.sortedBy { it.col }
         val isAsymmetricTop = abs(result.leftOuterLensToEdgeMeters - result.rightOuterLensToEdgeMeters) > 0.01
         if (sortedTopRow.isNotEmpty()) {
-            val dimTrack1Y = activeThrowY + boxH / 2f + 37.dp.toPx()
-            val dimTrack2Y = activeThrowY + boxH / 2f + 59.dp.toPx()
+            val baseOffset = if (drawAllOffsets) 38.dp.toPx() else 28.dp.toPx()
+            val dimTrack1Y = (activeThrowY + boxH / 2f + baseOffset).coerceAtMost(size.height - 32.dp.toPx())
+            val dimTrack2Y = (dimTrack1Y + 21.dp.toPx()).coerceAtMost(size.height - 11.dp.toPx())
 
             // Vertical tick extensions down from lenses to dimension tracks
             sortedTopRow.forEach { rig ->
                 val rx = xOf(rig.centerXMeters)
                 drawLine(
                     color = colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
-                    start = Offset(rx, activeThrowY + boxH / 2f + 24.dp.toPx()),
+                    start = Offset(rx, activeThrowY + boxH / 2f + (if (drawAllOffsets) 25.dp.toPx() else 15.dp.toPx())),
                     end = Offset(rx, dimTrack2Y + 4.dp.toPx()),
                     strokeWidth = 0.8.dp.toPx(),
                 )
             }
 
-            // 1. Left Outer Lens -> Screen Edge (amber)
+            // Track 1: Collision-resolved Outer Lens -> Edge (amber) + Closest Lens -> CL (emerald)
+            val track1Specs = mutableListOf<DiagramCalloutSpec>()
             val firstX = xOf(sortedTopRow.first().centerXMeters)
-            if (abs(firstX - originX) >= 16.dp.toPx()) {
-                drawCompactDimensionCallout(
-                    startX = originX,
-                    endX = firstX,
-                    y = dimTrack1Y,
-                    label = "${if (isAsymmetricTop) "L-EDGE" else "EDGE"} ${UnitFormatter.formatLengthCompact(abs(result.leftOuterLensToEdgeMeters), unit)}",
-                    lineColor = studioColors.blendAccent,
-                    textColor = studioColors.blendAccent,
-                    bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+            if (abs(firstX - originX) >= 3.dp.toPx()) {
+                track1Specs.add(
+                    DiagramCalloutSpec(
+                        startX = originX,
+                        endX = firstX,
+                        label = "${if (isAsymmetricTop) "L-EDGE" else "EDGE"} ${UnitFormatter.formatLengthCompact(abs(result.leftOuterLensToEdgeMeters), unit)}",
+                        lineColor = studioColors.blendAccent,
+                        textColor = studioColors.blendAccent,
+                        bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                    )
                 )
             }
 
-            // 2. Closest Lens -> Center (CL) (emerald)
             val targetClLens = if (isAsymmetricTop) {
                 sortedTopRow.minByOrNull { abs(it.offsetFromCenterXMeters) }
             } else {
@@ -1045,63 +1179,83 @@ private fun TopDownThrowPlanCanvas(
             }
             if (targetClLens != null && abs(targetClLens.offsetFromCenterXMeters) > 0.005) {
                 val targetX = xOf(targetClLens.centerXMeters)
-                if (abs(targetX - clX) >= 16.dp.toPx()) {
+                if (abs(targetX - clX) >= 3.dp.toPx()) {
                     val clPrefix = if (!isAsymmetricTop && config.cols % 2 == 1) "CL→" else "CL"
-                    drawCompactDimensionCallout(
-                        startX = clX,
-                        endX = targetX,
-                        y = dimTrack1Y,
-                        label = "$clPrefix ${UnitFormatter.formatLengthCompact(abs(targetClLens.offsetFromCenterXMeters), unit)}",
-                        lineColor = studioColors.nominal,
-                        textColor = studioColors.nominal,
-                        bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                    track1Specs.add(
+                        DiagramCalloutSpec(
+                            startX = clX,
+                            endX = targetX,
+                            label = "$clPrefix ${UnitFormatter.formatLengthCompact(abs(targetClLens.offsetFromCenterXMeters), unit)}",
+                            lineColor = studioColors.nominal,
+                            textColor = studioColors.nominal,
+                            bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                        )
                     )
                 }
             } else {
-                drawBadgeText(
-                    text = if (isSideConverge) "PAIR ON CL" else "ON CL",
-                    center = Offset(clX, dimTrack1Y),
-                    bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
-                    borderColor = studioColors.nominal,
-                    textColor = studioColors.nominal,
+                track1Specs.add(
+                    DiagramCalloutSpec(
+                        startX = clX,
+                        endX = clX,
+                        label = if (isSideConverge) "PAIR ON CL" else "ON CL",
+                        lineColor = studioColors.nominal,
+                        textColor = studioColors.nominal,
+                        bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                        isBadgeOnly = true,
+                    )
                 )
             }
+            drawDiagramCalloutRow(track1Specs, dimTrack1Y, labelBoundsMinX, labelBoundsMaxX)
 
-            // 3. Distance Between Lenses (Track 2, cyan)
+            // Track 2: Distance Between Lenses (cyan)
             if (sortedTopRow.size >= 2) {
                 val p0x = xOf(sortedTopRow[0].centerXMeters)
                 val p1x = xOf(sortedTopRow[1].centerXMeters)
-                drawCompactDimensionCallout(
-                    startX = p0x,
-                    endX = p1x,
+                drawDiagramCalloutRow(
+                    specs = listOf(
+                        DiagramCalloutSpec(
+                            startX = p0x,
+                            endX = p1x,
+                            label = "${if (isSideConverge) "PAIR Δ" else "LENS Δ"} ${UnitFormatter.formatLengthCompact(result.centerSpacingXMeters, unit)}",
+                            lineColor = colorScheme.primary,
+                            textColor = colorScheme.primary,
+                            bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                        )
+                    ),
                     y = dimTrack2Y,
-                    label = "${if (isSideConverge) "PAIR Δ" else "LENS Δ"} ${UnitFormatter.formatLengthCompact(result.centerSpacingXMeters, unit)}",
-                    lineColor = colorScheme.primary,
-                    textColor = colorScheme.primary,
-                    bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                    minX = labelBoundsMinX,
+                    maxX = labelBoundsMaxX,
                 )
             }
         }
 
-        // Right-side vertical THROW dimension callout (matching Option 3 layout)
+        // Right-side vertical THROW dimension callout (clamped cleanly inside right margin)
         val throwDimColor = if (result.isThrowWithinLensRange) studioColors.blendAccent else colorScheme.error
-        val rightDimX = min(size.width - 42.dp.toPx(), originX + screenPxW + 16.dp.toPx())
-        drawLine(throwDimColor, Offset(originX + screenPxW + 3.dp.toPx(), screenY), Offset(rightDimX + 4.dp.toPx(), screenY), strokeWidth = 1.1.dp.toPx())
-        drawLine(throwDimColor, Offset(rightDimX, screenY), Offset(rightDimX, activeThrowY), strokeWidth = 1.1.dp.toPx())
-        drawLine(throwDimColor, Offset(rightDimX - 4.dp.toPx(), activeThrowY), Offset(rightDimX + 4.dp.toPx(), activeThrowY), strokeWidth = 1.1.dp.toPx())
+        val throwBadgeText = "THROW ${UnitFormatter.formatLengthCompact(result.activeThrowMeters, unit)}"
+        val throwBadgeW = measureBadgeWidth(throwBadgeText)
+        val rightDimX = min(size.width - throwBadgeW / 2f - 8.dp.toPx(), originX + screenPxW + 16.dp.toPx())
+            .coerceAtLeast(originX + screenPxW + 10.dp.toPx())
+        val clampedRightDimX = rightDimX.coerceAtMost(size.width - 14.dp.toPx())
+        drawLine(throwDimColor, Offset(originX + screenPxW + 3.dp.toPx(), screenY), Offset(clampedRightDimX + 4.dp.toPx(), screenY), strokeWidth = 1.1.dp.toPx())
+        drawLine(throwDimColor, Offset(clampedRightDimX, screenY), Offset(clampedRightDimX, activeThrowY), strokeWidth = 1.1.dp.toPx())
+        drawLine(throwDimColor, Offset(clampedRightDimX - 4.dp.toPx(), activeThrowY), Offset(clampedRightDimX + 4.dp.toPx(), activeThrowY), strokeWidth = 1.1.dp.toPx())
+        val throwBadgeCx = max(clampedRightDimX, originX + screenPxW + 10.dp.toPx() + throwBadgeW / 2f)
+            .coerceIn(padLeft + throwBadgeW / 2f + 4.dp.toPx(), size.width - throwBadgeW / 2f - 6.dp.toPx())
         drawBadgeText(
-            text = "THROW ${UnitFormatter.formatLengthCompact(result.activeThrowMeters, unit)}",
-            center = Offset(min(size.width - 38.dp.toPx(), max(rightDimX, originX + screenPxW + 34.dp.toPx())), (screenY + activeThrowY) / 2f),
+            text = throwBadgeText,
+            center = Offset(throwBadgeCx, ((screenY + activeThrowY) / 2f).coerceAtLeast(screenY + 14.dp.toPx())),
             bgColor = studioColors.diagramBg.copy(alpha = 0.94f),
             borderColor = throwDimColor,
             textColor = throwDimColor,
         )
 
-        // Top-right calibrated scale legend (SCALE: 1 SQ = 10 FT)
+        // Top-right calibrated scale legend (measured so top-left caption never overlaps it)
         val scaleBadgeText = "1 SQ = $stepDisplay ${unitShort.uppercase(Locale.US)}"
+        val scaleBadgeW = measureBadgeWidth(scaleBadgeText)
+        val scaleBadgeCx = size.width - scaleBadgeW / 2f - 8.dp.toPx()
         drawBadgeText(
             text = scaleBadgeText,
-            center = Offset(size.width - 44.dp.toPx(), 13.dp.toPx()),
+            center = Offset(scaleBadgeCx, 13.dp.toPx()),
             bgColor = studioColors.diagramBg.copy(alpha = 0.94f),
             borderColor = colorScheme.outline,
             textColor = colorScheme.onSurface,
@@ -1119,11 +1273,13 @@ private fun TopDownThrowPlanCanvas(
         } else {
             "1:1 THROW PLAN · ${UnitFormatter.formatRatio(result.activeThrowRatio)} · HFOV ${String.format(Locale.US, "%.1f°", result.hFovDegrees)}"
         }
-        drawContext.canvas.nativeCanvas.drawText(
-            topCaptionText,
-            10.dp.toPx(),
-            16.dp.toPx(),
-            topCaptionPaint,
+        val maxCaptionW = (scaleBadgeCx - scaleBadgeW / 2f - 18.dp.toPx()).coerceAtLeast(40.dp.toPx())
+        drawFittedCanvasText(
+            text = topCaptionText,
+            x = 10.dp.toPx(),
+            y = 16.dp.toPx(),
+            maxWidth = maxCaptionW,
+            paint = topCaptionPaint,
         )
     }
 }
@@ -1139,7 +1295,7 @@ private fun SideElevationConeCanvas(
 
     Canvas(modifier = Modifier.fillMaxSize()) {
         val padLeft = 36.dp.toPx()
-        val padRight = 54.dp.toPx()
+        val padRight = 64.dp.toPx()
         val padTop = 30.dp.toPx()
         val padBottom = 42.dp.toPx()
 
@@ -1218,21 +1374,27 @@ private fun SideElevationConeCanvas(
             textSize = 8.dp.toPx()
             color = colorScheme.onSurfaceVariant.toArgb()
         }
+        var lastTickLabelLeft = Float.POSITIVE_INFINITY
         for (k in 0..maxTickIdx) {
             val tx = xAtDepth(k * stepMeters)
-            if (tx < 12.dp.toPx()) break
+            if (tx < 14.dp.toPx()) break
             drawLine(
                 color = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                 start = Offset(tx, rulerY - 4.dp.toPx()),
                 end = Offset(tx, rulerY + 2.dp.toPx()),
                 strokeWidth = 1.dp.toPx(),
             )
-            drawContext.canvas.nativeCanvas.drawText(
-                "${k * stepDisplay} $unitShort",
-                tx,
-                rulerY + 10.dp.toPx(),
-                rulerPaint,
-            )
+            val tickText = "${k * stepDisplay} $unitShort"
+            val halfW = rulerPaint.measureText(tickText) / 2f
+            if (tx + halfW <= lastTickLabelLeft - 6.dp.toPx() && tx - halfW >= 4.dp.toPx()) {
+                drawContext.canvas.nativeCanvas.drawText(
+                    tickText,
+                    tx,
+                    rulerY + 10.dp.toPx(),
+                    rulerPaint,
+                )
+                lastTickLabelLeft = tx - halfW
+            }
         }
 
         // 3. Lens zoom range band (minThrow -> maxThrow)
@@ -1328,29 +1490,39 @@ private fun SideElevationConeCanvas(
             strokeWidth = 4.dp.toPx(),
         )
 
-        val dimLineY = min(gridBottom - 10.dp.toPx(), screenBotY + 18.dp.toPx())
+        val dimLineY = min(gridBottom - 11.dp.toPx(), max(screenBotY + 16.dp.toPx(), centerY + 18.dp.toPx()))
         val throwDimCol = if (result.isThrowWithinLensRange) studioColors.blendAccent else colorScheme.error
-        drawCompactDimensionCallout(
-            startX = projX,
-            endX = screenX,
+        drawDiagramCalloutRow(
+            specs = listOf(
+                DiagramCalloutSpec(
+                    startX = projX,
+                    endX = screenX,
+                    label = "THROW ${UnitFormatter.formatLength(result.activeThrowMeters, unit, 1)}",
+                    lineColor = throwDimCol,
+                    textColor = throwDimCol,
+                    bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+                )
+            ),
             y = dimLineY,
-            label = "THROW ${UnitFormatter.formatLength(result.activeThrowMeters, unit, 1)}",
-            lineColor = throwDimCol,
-            textColor = throwDimCol,
-            bgColor = studioColors.diagramBg.copy(alpha = 0.92f),
+            minX = 8.dp.toPx(),
+            maxX = size.width - 8.dp.toPx(),
         )
 
         drawVerticalDimensionLine(
-            top = Offset(screenX + 18.dp.toPx(), screenTopY),
-            bottom = Offset(screenX + 18.dp.toPx(), screenBotY),
+            top = Offset(screenX + 12.dp.toPx(), screenTopY),
+            bottom = Offset(screenX + 12.dp.toPx(), screenBotY),
             label = UnitFormatter.formatLength(config.screenHeightMeters, unit, 1),
             lineColor = colorScheme.onSurfaceVariant,
             textColor = colorScheme.onSurface,
+            labelOnRight = true,
         )
 
+        val scaleBadgeText = "1 SQ = $stepDisplay ${unitShort.uppercase(Locale.US)}"
+        val scaleBadgeW = measureBadgeWidth(scaleBadgeText)
+        val scaleBadgeCx = size.width - scaleBadgeW / 2f - 8.dp.toPx()
         drawBadgeText(
-            text = "1 SQ = $stepDisplay ${unitShort.uppercase(Locale.US)}",
-            center = Offset(size.width - 42.dp.toPx(), 12.dp.toPx()),
+            text = scaleBadgeText,
+            center = Offset(scaleBadgeCx, 12.dp.toPx()),
             bgColor = studioColors.diagramBg.copy(alpha = 0.94f),
             borderColor = colorScheme.outline,
             textColor = colorScheme.onSurface,
@@ -1363,11 +1535,13 @@ private fun SideElevationConeCanvas(
             textSize = 8.4.dp.toPx()
             color = studioColors.nominal.toArgb()
         }
-        drawContext.canvas.nativeCanvas.drawText(
-            "1:1 SIDE CONE · VFOV ${String.format(Locale.US, "%.1f°", result.vFovDegrees)} · V-SHIFT ±${UnitFormatter.formatLengthCompact(result.vShiftTravelMeters, unit)}",
-            10.dp.toPx(),
-            15.dp.toPx(),
-            captionPaint,
+        val maxSideCaptionW = (scaleBadgeCx - scaleBadgeW / 2f - 18.dp.toPx()).coerceAtLeast(40.dp.toPx())
+        drawFittedCanvasText(
+            text = "1:1 SIDE CONE · VFOV ${String.format(Locale.US, "%.1f°", result.vFovDegrees)} · V-SHIFT ±${UnitFormatter.formatLengthCompact(result.vShiftTravelMeters, unit)}",
+            x = 10.dp.toPx(),
+            y = 15.dp.toPx(),
+            maxWidth = maxSideCaptionW,
+            paint = captionPaint,
         )
     }
 }
@@ -1461,6 +1635,174 @@ private fun DrawScope.drawBadgeText(
     )
 }
 
+private data class DiagramLabelSlot(
+    val desiredCx: Float,
+    val halfW: Float,
+    val text: String,
+)
+
+private data class DiagramCalloutSpec(
+    val startX: Float,
+    val endX: Float,
+    val label: String,
+    val lineColor: Color,
+    val textColor: Color,
+    val bgColor: Color,
+    val isBadgeOnly: Boolean = false,
+)
+
+private fun resolveDiagramHorizontalCenters(
+    slots: List<DiagramLabelSlot>,
+    minX: Float,
+    maxX: Float,
+    minGap: Float,
+): FloatArray {
+    val n = slots.size
+    if (n == 0) return FloatArray(0)
+    val order = (0 until n).sortedBy { slots[it].desiredCx }
+    val cx = FloatArray(n) { i ->
+        slots[i].desiredCx.coerceIn(minX + slots[i].halfW, maxX - slots[i].halfW)
+    }
+    repeat(4) {
+        for (k in 1 until n) {
+            val prev = order[k - 1]
+            val curr = order[k]
+            val minDist = slots[prev].halfW + slots[curr].halfW + minGap
+            val actual = cx[curr] - cx[prev]
+            if (actual < minDist) {
+                val push = (minDist - actual) * 0.5f
+                cx[prev] -= push
+                cx[curr] += push
+            }
+        }
+        val last = order[n - 1]
+        cx[last] = min(cx[last], maxX - slots[last].halfW)
+        for (k in n - 2 downTo 0) {
+            val curr = order[k]
+            val next = order[k + 1]
+            cx[curr] = min(cx[curr], cx[next] - slots[next].halfW - minGap - slots[curr].halfW)
+        }
+        val first = order[0]
+        cx[first] = max(cx[first], minX + slots[first].halfW)
+        for (k in 1 until n) {
+            val prev = order[k - 1]
+            val curr = order[k]
+            cx[curr] = max(cx[curr], cx[prev] + slots[prev].halfW + minGap + slots[curr].halfW)
+        }
+    }
+    return cx
+}
+
+private fun DrawScope.measureBadgeWidth(text: String): Float {
+    val paint = Paint().apply {
+        isAntiAlias = true
+        typeface = Typeface.MONOSPACE
+        textSize = 9.dp.toPx()
+        isFakeBoldText = true
+    }
+    return paint.measureText(text) + 8.dp.toPx()
+}
+
+private fun DrawScope.drawFittedCanvasText(
+    text: String,
+    x: Float,
+    y: Float,
+    maxWidth: Float,
+    paint: Paint,
+) {
+    val origSize = paint.textSize
+    var out = text
+    var tw = paint.measureText(out)
+    if (tw > maxWidth && maxWidth > 16f) {
+        val scaled = (origSize * (maxWidth / tw)).coerceAtLeast(origSize * 0.78f)
+        paint.textSize = scaled
+        tw = paint.measureText(out)
+        if (tw > maxWidth) {
+            while (out.length > 4 && paint.measureText("$out…") > maxWidth) {
+                out = out.dropLast(1)
+            }
+            out = "$out…"
+        }
+    }
+    drawContext.canvas.nativeCanvas.drawText(out, x, y, paint)
+    paint.textSize = origSize
+}
+
+private fun DrawScope.drawDiagramCalloutRow(
+    specs: List<DiagramCalloutSpec>,
+    y: Float,
+    minX: Float,
+    maxX: Float,
+) {
+    if (specs.isEmpty()) return
+    val paint = Paint().apply {
+        isAntiAlias = true
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.MONOSPACE
+        textSize = 8.4.dp.toPx()
+        isFakeBoldText = true
+    }
+    val padH = 3.5.dp.toPx()
+    val padV = 2.dp.toPx()
+    val boxH = paint.textSize + padV * 2
+    val tick = 4.dp.toPx()
+
+    val slots = specs.map { spec ->
+        val boxW = paint.measureText(spec.label) + padH * 2
+        DiagramLabelSlot(
+            desiredCx = (spec.startX + spec.endX) / 2f,
+            halfW = boxW / 2f,
+            text = spec.label,
+        )
+    }
+    val placedCx = resolveDiagramHorizontalCenters(slots, minX, maxX, 6.dp.toPx())
+
+    // Draw dimension bars + leader extensions underneath pills
+    specs.forEachIndexed { idx, spec ->
+        if (!spec.isBadgeOnly) {
+            val leftX = min(spec.startX, spec.endX)
+            val rightX = max(spec.startX, spec.endX)
+            drawLine(spec.lineColor, Offset(leftX, y), Offset(rightX, y), strokeWidth = 1.3.dp.toPx())
+            drawLine(spec.lineColor, Offset(leftX, y - tick), Offset(leftX, y + tick), strokeWidth = 1.3.dp.toPx())
+            drawLine(spec.lineColor, Offset(rightX, y - tick), Offset(rightX, y + tick), strokeWidth = 1.3.dp.toPx())
+
+            val pillL = placedCx[idx] - slots[idx].halfW
+            val pillR = placedCx[idx] + slots[idx].halfW
+            if (pillR < leftX) {
+                drawLine(spec.lineColor, Offset(pillR, y), Offset(leftX, y), strokeWidth = 1.1.dp.toPx())
+            } else if (pillL > rightX) {
+                drawLine(spec.lineColor, Offset(rightX, y), Offset(pillL, y), strokeWidth = 1.1.dp.toPx())
+            }
+        }
+    }
+
+    // Draw non-overlapping pills on top
+    specs.forEachIndexed { idx, spec ->
+        val boxW = slots[idx].halfW * 2f
+        val topLeft = Offset(placedCx[idx] - slots[idx].halfW, y - boxH / 2f)
+        drawRoundRect(
+            color = spec.bgColor,
+            topLeft = topLeft,
+            size = Size(boxW, boxH),
+            cornerRadius = CornerRadius(3.dp.toPx()),
+        )
+        drawRoundRect(
+            color = spec.lineColor.copy(alpha = 0.7f),
+            topLeft = topLeft,
+            size = Size(boxW, boxH),
+            cornerRadius = CornerRadius(3.dp.toPx()),
+            style = Stroke(width = 0.8.dp.toPx()),
+        )
+        paint.color = spec.textColor.toArgb()
+        drawContext.canvas.nativeCanvas.drawText(
+            spec.label,
+            placedCx[idx],
+            y + paint.textSize * 0.34f,
+            paint,
+        )
+    }
+}
+
 private fun DrawScope.drawDimensionLine(
     start: Offset,
     end: Offset,
@@ -1480,64 +1822,15 @@ private fun DrawScope.drawDimensionLine(
         textSize = 10.dp.toPx()
         color = textColor.toArgb()
     }
-    drawContext.canvas.nativeCanvas.drawText(
-        label,
-        (start.x + end.x) / 2f,
-        start.y - 5.dp.toPx(),
-        paint,
-    )
-}
-
-private fun DrawScope.drawCompactDimensionCallout(
-    startX: Float,
-    endX: Float,
-    y: Float,
-    label: String,
-    lineColor: Color,
-    textColor: Color,
-    bgColor: Color,
-) {
-    val leftX = min(startX, endX)
-    val rightX = max(startX, endX)
-    val tick = 4.dp.toPx()
-    drawLine(lineColor, Offset(leftX, y), Offset(rightX, y), strokeWidth = 1.3.dp.toPx())
-    drawLine(lineColor, Offset(leftX, y - tick), Offset(leftX, y + tick), strokeWidth = 1.3.dp.toPx())
-    drawLine(lineColor, Offset(rightX, y - tick), Offset(rightX, y + tick), strokeWidth = 1.3.dp.toPx())
-
-    val paint = Paint().apply {
-        isAntiAlias = true
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.MONOSPACE
-        textSize = 8.4.dp.toPx()
-        isFakeBoldText = true
-        color = textColor.toArgb()
-    }
-    val textW = paint.measureText(label)
-    val padH = 3.5.dp.toPx()
-    val padV = 2.dp.toPx()
-    val boxW = textW + padH * 2
-    val boxH = paint.textSize + padV * 2
-    val midX = ((leftX + rightX) / 2f).coerceIn(boxW / 2f + 4.dp.toPx(), size.width - boxW / 2f - 4.dp.toPx())
-    val topLeft = Offset(midX - boxW / 2f, y - boxH / 2f)
-
-    drawRoundRect(
-        color = bgColor,
-        topLeft = topLeft,
-        size = Size(boxW, boxH),
-        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()),
-    )
-    drawRoundRect(
-        color = lineColor.copy(alpha = 0.7f),
-        topLeft = topLeft,
-        size = Size(boxW, boxH),
-        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()),
-        style = Stroke(width = 0.8.dp.toPx()),
-    )
-    drawContext.canvas.nativeCanvas.drawText(
-        label,
-        midX,
-        y + paint.textSize * 0.34f,
-        paint,
+    val maxW = (size.width - 16.dp.toPx()).coerceAtLeast(40f)
+    val tw = min(paint.measureText(label), maxW)
+    val midX = ((start.x + end.x) / 2f).coerceIn(8.dp.toPx() + tw / 2f, size.width - 8.dp.toPx() - tw / 2f)
+    drawFittedCanvasText(
+        text = label,
+        x = midX,
+        y = start.y - 5.dp.toPx(),
+        maxWidth = maxW,
+        paint = paint,
     )
 }
 
@@ -1547,6 +1840,7 @@ private fun DrawScope.drawVerticalDimensionLine(
     label: String,
     lineColor: Color,
     textColor: Color,
+    labelOnRight: Boolean = false,
 ) {
     val tick = 4.dp.toPx()
     drawLine(lineColor, top, bottom, strokeWidth = 1.dp.toPx())
@@ -1560,10 +1854,29 @@ private fun DrawScope.drawVerticalDimensionLine(
         textSize = 9.5.dp.toPx()
         color = textColor.toArgb()
     }
+    val spanPx = abs(bottom.y - top.y)
+    val tw = paint.measureText(label)
     val midX = top.x
     val midY = (top.y + bottom.y) / 2f
-    drawContext.canvas.nativeCanvas.save()
-    drawContext.canvas.nativeCanvas.rotate(-90f, midX - 6.dp.toPx(), midY)
-    drawContext.canvas.nativeCanvas.drawText(label, midX - 6.dp.toPx(), midY, paint)
-    drawContext.canvas.nativeCanvas.restore()
+    if (labelOnRight && spanPx < tw + 10.dp.toPx()) {
+        paint.textAlign = Paint.Align.LEFT
+        val maxAvail = (size.width - (midX + 7.dp.toPx()) - 4.dp.toPx()).coerceAtLeast(24.dp.toPx())
+        drawFittedCanvasText(
+            text = label,
+            x = midX + 7.dp.toPx(),
+            y = midY + paint.textSize * 0.34f,
+            maxWidth = maxAvail,
+            paint = paint,
+        )
+    } else {
+        val textX = if (labelOnRight) {
+            (midX + 10.dp.toPx()).coerceAtMost(size.width - 6.dp.toPx())
+        } else {
+            (midX - 6.dp.toPx()).coerceAtLeast(8.dp.toPx())
+        }
+        drawContext.canvas.nativeCanvas.save()
+        drawContext.canvas.nativeCanvas.rotate(-90f, textX, midY)
+        drawContext.canvas.nativeCanvas.drawText(label, textX, midY, paint)
+        drawContext.canvas.nativeCanvas.restore()
+    }
 }

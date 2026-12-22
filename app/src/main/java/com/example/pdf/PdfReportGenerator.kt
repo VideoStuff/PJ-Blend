@@ -709,61 +709,95 @@ object PdfReportGenerator {
         }
 
         val bottomRow = result.rigPoints.filter { it.row == config.rows - 1 }.sortedBy { it.col }
-        val track1Y = originY + screenPxH + 15f
-        val track2Y = originY + screenPxH + 32f
+        val track1Y = (originY + screenPxH + 15f).coerceAtMost(box.bottom - 24f)
+        val track2Y = (track1Y + 15f).coerceAtMost(box.bottom - 8f)
 
         // Edge & Centerline vertical drop guides for CAD callouts
         canvas.drawLine(originX, originY + screenPxH, originX, track1Y + 4f, guideDashPaint)
         canvas.drawLine(clX, originY + screenPxH, clX, track1Y + 4f, guideDashPaint)
 
-        result.rigPoints.forEach { rig ->
-            val ch = channelColors[(rig.index - 1) % channelColors.size]
-            val cx = sx(rig.centerXMeters)
-            val cy = sy(rig.centerYMeters)
-            val crossP = Paint().apply { color = ch; strokeWidth = 1f }
-            canvas.drawLine(cx - 4f, cy, cx + 4f, cy, crossP)
-            canvas.drawLine(cx, cy - 4f, cx, cy + 4f, crossP)
+        // Draw crosshairs + collision-safe per-row labels inside zones
+        val zoneSpacingPx = if (bottomRow.size >= 2) {
+            (sx(bottomRow[1].centerXMeters) - sx(bottomRow[0].centerXMeters)).coerceAtLeast(1f)
+        } else {
+            screenPxW
+        }
+        val showFrontStackSuffix = zoneSpacingPx >= 46f
+        val showFrontSubOffsets = zoneSpacingPx >= 30f && (screenPxH / config.rows) >= 28f
 
-            lblPaint.color = ch
-            lblPaint.textSize = if (config.cols > 5) 7.2f else 8.6f
-            val frontTag = when (config.stackingMode) {
-                StackingMode.SINGLE -> rig.label
-                StackingMode.DOUBLE_STACK -> "${rig.label} (2×)"
-                StackingMode.SIDE_CONVERGE -> "${rig.label} (L+R)"
+        result.rigPoints.groupBy { it.row }.forEach { (rowIdx, rowRigs) ->
+            val sortedRow = rowRigs.sortedBy { it.col }
+            lblPaint.textSize = if (config.cols > 5 || zoneSpacingPx < 36f) 6.8f else 8.2f
+            val tagItems = sortedRow.map { rig ->
+                val tag = if (showFrontStackSuffix) {
+                    when (config.stackingMode) {
+                        StackingMode.SINGLE -> rig.label
+                        StackingMode.DOUBLE_STACK -> "${rig.label} (2×)"
+                        StackingMode.SIDE_CONVERGE -> "${rig.label} (L+R)"
+                    }
+                } else {
+                    rig.label
+                }
+                PdfPlacedSlot(
+                    desiredCx = sx(rig.centerXMeters),
+                    halfW = lblPaint.measureText(tag) / 2f + 2f,
+                    tag = tag,
+                )
             }
-            canvas.drawText(frontTag, cx, cy - 6f, lblPaint)
+            val resolvedTagX = resolveHorizontalSlotCenters(tagItems, box.left + 8f, box.right - 8f, 3f)
 
-            if (rig.row == config.rows - 1) {
-                val offsetLabel = UnitFormatter.formatCenterOffsetCompact(rig.offsetFromCenterXMeters, unit)
-                canvas.drawText(offsetLabel, cx, cy + 12f, subOffsetPaint)
-                canvas.drawLine(cx, originY + screenPxH, cx, track2Y + 4f, guideDashPaint)
+            val offsetItems = if (rowIdx == config.rows - 1 && showFrontSubOffsets) {
+                sortedRow.map { rig ->
+                    val lbl = UnitFormatter.formatCenterOffsetCompact(rig.offsetFromCenterXMeters, unit)
+                    PdfPlacedSlot(
+                        desiredCx = sx(rig.centerXMeters),
+                        halfW = subOffsetPaint.measureText(lbl) / 2f + 2f,
+                        tag = lbl,
+                    )
+                }
+            } else {
+                emptyList()
+            }
+            val resolvedOffsetX = if (offsetItems.isNotEmpty()) {
+                resolveHorizontalSlotCenters(offsetItems, box.left + 8f, box.right - 8f, 3f)
+            } else {
+                FloatArray(0)
+            }
+
+            sortedRow.forEachIndexed { idx, rig ->
+                val ch = channelColors[(rig.index - 1) % channelColors.size]
+                val cx = sx(rig.centerXMeters)
+                val cy = sy(rig.centerYMeters)
+                val crossP = Paint().apply { color = ch; strokeWidth = 1f }
+                canvas.drawLine(cx - 4f, cy, cx + 4f, cy, crossP)
+                canvas.drawLine(cx, cy - 4f, cx, cy + 4f, crossP)
+
+                lblPaint.color = ch
+                canvas.drawText(tagItems[idx].tag, resolvedTagX[idx], cy - 6f, lblPaint)
+
+                if (rig.row == config.rows - 1) {
+                    if (resolvedOffsetX.isNotEmpty()) {
+                        canvas.drawText(offsetItems[idx].tag, resolvedOffsetX[idx], cy + 12f, subOffsetPaint)
+                    }
+                    canvas.drawLine(cx, originY + screenPxH, cx, track2Y + 4f, guideDashPaint)
+                }
             }
         }
 
-        // Track 1: Outer lens -> Screen Edge (amber) + Closest lens -> Center CL (emerald)
+        // Track 1: Collision-resolved Outer lens -> Screen Edge (amber) + Closest lens -> Center CL (emerald)
         val isAsymmetricFront = kotlin.math.abs(result.leftOuterLensToEdgeMeters - result.rightOuterLensToEdgeMeters) > 0.01
         if (bottomRow.isNotEmpty()) {
+            val track1Callouts = mutableListOf<PdfDimCalloutSpec>()
             val firstLensX = sx(bottomRow.first().centerXMeters)
-            drawPdfCompactDimCallout(
-                canvas = canvas,
-                x1 = originX,
-                x2 = firstLensX,
-                y = track1Y,
-                label = "${if (isAsymmetricFront) "L-EDGE" else "EDGE"} ${UnitFormatter.formatLengthCompact(kotlin.math.abs(result.leftOuterLensToEdgeMeters), unit)}",
-                color = colorAmber,
-            )
-            if (isAsymmetricFront && bottomRow.size >= 2) {
-                val lastLensX = sx(bottomRow.last().centerXMeters)
-                canvas.drawLine(originX + screenPxW, originY + screenPxH, originX + screenPxW, track1Y + 4f, guideDashPaint)
-                drawPdfCompactDimCallout(
-                    canvas = canvas,
-                    x1 = lastLensX,
-                    x2 = originX + screenPxW,
-                    y = track1Y,
-                    label = "R-EDGE ${UnitFormatter.formatLengthCompact(kotlin.math.abs(result.rightOuterLensToEdgeMeters), unit)}",
+            track1Callouts.add(
+                PdfDimCalloutSpec(
+                    x1 = originX,
+                    x2 = firstLensX,
+                    label = "${if (isAsymmetricFront) "L-EDGE" else "EDGE"} ${UnitFormatter.formatLengthCompact(kotlin.math.abs(result.leftOuterLensToEdgeMeters), unit)}",
                     color = colorAmber,
+                    isBadgeOnly = false,
                 )
-            }
+            )
 
             val targetClLens = if (isAsymmetricFront) {
                 bottomRow.minByOrNull { kotlin.math.abs(it.offsetFromCenterXMeters) }
@@ -772,34 +806,60 @@ object PdfReportGenerator {
             }
             if (targetClLens != null && kotlin.math.abs(targetClLens.offsetFromCenterXMeters) > 0.005) {
                 val clPrefix = if (!isAsymmetricFront && result.closestLensToCenterXMeters < 0.005) "CL→NEXT" else "CL"
-                drawPdfCompactDimCallout(
-                    canvas = canvas,
-                    x1 = clX,
-                    x2 = sx(targetClLens.centerXMeters),
-                    y = track1Y,
-                    label = "$clPrefix ${UnitFormatter.formatLengthCompact(kotlin.math.abs(targetClLens.offsetFromCenterXMeters), unit)}",
-                    color = colorEmerald,
+                track1Callouts.add(
+                    PdfDimCalloutSpec(
+                        x1 = clX,
+                        x2 = sx(targetClLens.centerXMeters),
+                        label = "$clPrefix ${UnitFormatter.formatLengthCompact(kotlin.math.abs(targetClLens.offsetFromCenterXMeters), unit)}",
+                        color = colorEmerald,
+                        isBadgeOnly = false,
+                    )
                 )
             } else {
-                drawPdfCompactBadge(
-                    canvas,
-                    clX,
-                    track1Y,
-                    if (config.stackingMode == StackingMode.SIDE_CONVERGE) "PAIR ON CL (0)" else "LENS ON CL (0)",
-                    colorEmerald,
+                track1Callouts.add(
+                    PdfDimCalloutSpec(
+                        x1 = clX,
+                        x2 = clX,
+                        label = if (config.stackingMode == StackingMode.SIDE_CONVERGE) "PAIR ON CL (0)" else "LENS ON CL (0)",
+                        color = colorEmerald,
+                        isBadgeOnly = true,
+                    )
                 )
             }
+
+            if (isAsymmetricFront && bottomRow.size >= 2) {
+                val lastLensX = sx(bottomRow.last().centerXMeters)
+                canvas.drawLine(originX + screenPxW, originY + screenPxH, originX + screenPxW, track1Y + 4f, guideDashPaint)
+                track1Callouts.add(
+                    PdfDimCalloutSpec(
+                        x1 = lastLensX,
+                        x2 = originX + screenPxW,
+                        label = "R-EDGE ${UnitFormatter.formatLengthCompact(kotlin.math.abs(result.rightOuterLensToEdgeMeters), unit)}",
+                        color = colorAmber,
+                        isBadgeOnly = false,
+                    )
+                )
+            }
+
+            drawPdfCalloutRow(canvas, track1Callouts, track1Y, box.left + 6f, box.right - 6f)
         }
 
         // Track 2: Distance between adjacent lenses (cyan)
         if (bottomRow.size >= 2) {
-            drawPdfCompactDimCallout(
+            drawPdfCalloutRow(
                 canvas = canvas,
-                x1 = sx(bottomRow[0].centerXMeters),
-                x2 = sx(bottomRow[1].centerXMeters),
+                specs = listOf(
+                    PdfDimCalloutSpec(
+                        x1 = sx(bottomRow[0].centerXMeters),
+                        x2 = sx(bottomRow[1].centerXMeters),
+                        label = "${if (config.stackingMode == StackingMode.SIDE_CONVERGE) "PAIR Δ" else "LENS Δ"} ${UnitFormatter.formatLengthCompact(result.centerSpacingXMeters, unit)}",
+                        color = colorCyan,
+                        isBadgeOnly = false,
+                    )
+                ),
                 y = track2Y,
-                label = "${if (config.stackingMode == StackingMode.SIDE_CONVERGE) "PAIR Δ" else "LENS Δ"} ${UnitFormatter.formatLengthCompact(result.centerSpacingXMeters, unit)}",
-                color = colorCyan,
+                minX = box.left + 6f,
+                maxX = box.right - 6f,
             )
         }
 
@@ -809,13 +869,17 @@ object PdfReportGenerator {
             originX + screenPxW,
             originY - 10f,
             "WIDTH ${UnitFormatter.formatLength(config.screenWidthMeters, unit, 2)}  ·  CANVAS ${result.compositeResWidth}×${result.compositeResHeight} px",
+            minBoundX = box.left + 6f,
+            maxBoundX = box.right - 6f,
         )
         drawPdfDimV(
             canvas,
-            worldOriginX - 12f,
+            (worldOriginX - 12f).coerceAtLeast(box.left + 14f),
             originY,
             originY + screenPxH,
             UnitFormatter.formatLength(config.screenHeightMeters, unit, 1),
+            minBoundX = box.left + 4f,
+            maxBoundX = box.right - 4f,
         )
     }
 
@@ -974,7 +1038,7 @@ object PdfReportGenerator {
         val lblP = Paint().apply {
             isAntiAlias = true
             textAlign = Paint.Align.CENTER
-            textSize = if (isSideConverge) 6.4f else 7.2f
+            textSize = if (isSideConverge) 6.2f else 7.0f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         }
         val guideDash = Paint().apply {
@@ -982,27 +1046,58 @@ object PdfReportGenerator {
             strokeWidth = 0.6f
             pathEffect = DashPathEffect(floatArrayOf(3f, 2.5f), 0f)
         }
-        val track1Y = throwY + 23f
-        val track2Y = throwY + 38f
+        val track1Y = (throwY + 24f).coerceAtMost(box.bottom - 22f)
+        val track2Y = (track1Y + 15f).coerceAtMost(box.bottom - 7f)
 
         // Edge & CL drop guides down to CAD tracks
         canvas.drawLine(originX, screenY, originX, track1Y + 3f, guideDash)
         canvas.drawLine(topClX, throwY + 4f, topClX, track1Y + 3f, guideDash)
 
         val sortedTopRow = topRow.sortedBy { it.col }
-        sortedTopRow.forEach { rig ->
+        val minProjGapPx = if (sortedTopRow.size >= 2) {
+            (0 until sortedTopRow.size - 1).minOf { i ->
+                kotlin.math.abs(xOf(sortedTopRow[i + 1].centerXMeters) - xOf(sortedTopRow[i].centerXMeters))
+            }
+        } else {
+            100f
+        }
+        val effHalfW = min(6f, (minProjGapPx * 0.40f).coerceAtLeast(3.2f))
+        val effPairHalfW = min(pairHalfW, (minProjGapPx * 0.32f).coerceAtLeast(3.0f))
+        val effPairGap = min(pairGap, (minProjGapPx * 0.10f).coerceAtLeast(1.0f))
+        val showStackTagInTop = minProjGapPx >= 34f
+
+        val topTagSlots = sortedTopRow.map { rig ->
+            val tag = if (showStackTagInTop) {
+                when (config.stackingMode) {
+                    StackingMode.SINGLE -> rig.label
+                    StackingMode.DOUBLE_STACK -> "${rig.label} (2×)"
+                    StackingMode.SIDE_CONVERGE -> "${rig.label} (L+R)"
+                }
+            } else {
+                rig.label
+            }
+            PdfPlacedSlot(
+                desiredCx = xOf(rig.centerXMeters),
+                halfW = lblP.measureText(tag) / 2f + 1.5f,
+                tag = tag,
+            )
+        }
+        val resolvedTopTagX = resolveHorizontalSlotCenters(topTagSlots, box.left + 8f, box.right - 8f, 3.5f)
+
+        sortedTopRow.forEachIndexed { idx, rig ->
             val ch = channelColors[(rig.index - 1) % channelColors.size]
             val cx = xOf(rig.centerXMeters)
             when (config.stackingMode) {
                 StackingMode.SIDE_CONVERGE -> {
-                    val leftLensX = cx - pairGap / 2f - pairHalfW / 2f
-                    val rightLensX = cx + pairGap / 2f + pairHalfW / 2f
+                    val leftLensX = cx - effPairGap / 2f - effPairHalfW / 2f
+                    val rightLensX = cx + effPairGap / 2f + effPairHalfW / 2f
+                    val bW = min(barrelW, effPairHalfW * 0.45f)
                     // Individual protruding lens barrel per projector
-                    canvas.drawRect(RectF(leftLensX - barrelW / 2f, lensTipY, leftLensX + barrelW / 2f, throwY - boxHalfH), Paint().apply { color = ch })
-                    canvas.drawRect(RectF(rightLensX - barrelW / 2f, lensTipY, rightLensX + barrelW / 2f, throwY - boxHalfH), Paint().apply { color = ch })
+                    canvas.drawRect(RectF(leftLensX - bW / 2f, lensTipY, leftLensX + bW / 2f, throwY - boxHalfH), Paint().apply { color = ch })
+                    canvas.drawRect(RectF(rightLensX - bW / 2f, lensTipY, rightLensX + bW / 2f, throwY - boxHalfH), Paint().apply { color = ch })
                     // Dual projector bodies
-                    val leftRect = RectF(cx - pairGap / 2f - pairHalfW, throwY - boxHalfH, cx - pairGap / 2f, throwY + boxHalfH)
-                    val rightRect = RectF(cx + pairGap / 2f, throwY - boxHalfH, cx + pairGap / 2f + pairHalfW, throwY + boxHalfH)
+                    val leftRect = RectF(cx - effPairGap / 2f - effPairHalfW, throwY - boxHalfH, cx - effPairGap / 2f, throwY + boxHalfH)
+                    val rightRect = RectF(cx + effPairGap / 2f, throwY - boxHalfH, cx + effPairGap / 2f + effPairHalfW, throwY + boxHalfH)
                     listOf(leftRect, rightRect).forEach { r ->
                         canvas.drawRect(r, Paint().apply { color = Color.WHITE })
                         canvas.drawRect(r, Paint().apply { color = ch; style = Paint.Style.STROKE; strokeWidth = 1.0f })
@@ -1010,44 +1105,51 @@ object PdfReportGenerator {
                     // Pair midpoint (average lens position) marker
                     canvas.drawLine(cx, throwY - boxHalfH - 1.5f, cx, throwY + boxHalfH + 1.5f, Paint().apply { color = colorEmerald; strokeWidth = 0.9f })
                     canvas.drawCircle(cx, throwY, 1.3f, Paint().apply { color = colorEmerald; isAntiAlias = true })
-                    lblP.color = ch
-                    canvas.drawText("${rig.label} (L+R)", cx, throwY + 12f, lblP)
                 }
                 StackingMode.DOUBLE_STACK -> {
-                    val barrel = RectF(cx - 2.3f, lensTipY, cx + 2.3f, throwY - boxHalfH)
+                    val bHalf = min(2.3f, effHalfW * 0.4f)
+                    val barrel = RectF(cx - bHalf, lensTipY, cx + bHalf, throwY - boxHalfH)
                     canvas.drawRect(barrel, Paint().apply { color = ch })
-                    val backRect = RectF(cx - 4.2f, throwY - boxHalfH - 1.8f, cx + 7.8f, throwY + boxHalfH - 1.8f)
+                    val backRect = RectF(cx - effHalfW + 1.5f, throwY - boxHalfH - 1.8f, cx + effHalfW + 1.5f, throwY + boxHalfH - 1.8f)
                     canvas.drawRect(backRect, Paint().apply { color = Color.WHITE })
                     canvas.drawRect(backRect, Paint().apply { color = ch; style = Paint.Style.STROKE; strokeWidth = 0.9f })
-                    val rect = RectF(cx - 6f, throwY - boxHalfH, cx + 6f, throwY + boxHalfH)
+                    val rect = RectF(cx - effHalfW, throwY - boxHalfH, cx + effHalfW, throwY + boxHalfH)
                     canvas.drawRect(rect, Paint().apply { color = Color.WHITE })
                     canvas.drawRect(rect, Paint().apply { color = ch; style = Paint.Style.STROKE; strokeWidth = 1.2f })
-                    lblP.color = ch
-                    canvas.drawText("${rig.label} (2×)", cx, throwY + 12f, lblP)
                 }
                 StackingMode.SINGLE -> {
-                    val barrel = RectF(cx - 2.3f, lensTipY, cx + 2.3f, throwY - boxHalfH)
+                    val bHalf = min(2.3f, effHalfW * 0.4f)
+                    val barrel = RectF(cx - bHalf, lensTipY, cx + bHalf, throwY - boxHalfH)
                     canvas.drawRect(barrel, Paint().apply { color = ch })
-                    val rect = RectF(cx - 6f, throwY - boxHalfH, cx + 6f, throwY + boxHalfH)
+                    val rect = RectF(cx - effHalfW, throwY - boxHalfH, cx + effHalfW, throwY + boxHalfH)
                     canvas.drawRect(rect, Paint().apply { color = Color.WHITE })
                     canvas.drawRect(rect, Paint().apply { color = ch; style = Paint.Style.STROKE; strokeWidth = 1.2f })
-                    lblP.color = ch
-                    canvas.drawText(rig.label, cx, throwY + 12f, lblP)
                 }
             }
+            lblP.color = ch
+            val tx = resolvedTopTagX[idx]
+            if (kotlin.math.abs(tx - cx) > 3f) {
+                canvas.drawLine(cx, throwY + boxHalfH + 0.8f, tx, throwY + 6.5f, Paint().apply {
+                    color = Color.argb(120, Color.red(ch), Color.green(ch), Color.blue(ch))
+                    strokeWidth = 0.6f
+                })
+            }
+            canvas.drawText(topTagSlots[idx].tag, tx, throwY + 12f, lblP)
             canvas.drawLine(cx, throwY + 14f, cx, track2Y + 3f, guideDash)
         }
 
-        // Track 1: Outer lens -> Edge (amber) + Closest lens -> CL (emerald)
+        // Track 1: Collision-resolved Outer lens -> Edge (amber) + Closest lens -> CL (emerald)
         val isAsymmetricTop = kotlin.math.abs(result.leftOuterLensToEdgeMeters - result.rightOuterLensToEdgeMeters) > 0.01
         if (sortedTopRow.isNotEmpty()) {
-            drawPdfCompactDimCallout(
-                canvas = canvas,
-                x1 = originX,
-                x2 = xOf(sortedTopRow.first().centerXMeters),
-                y = track1Y,
-                label = "${if (isAsymmetricTop) "L-EDGE" else "EDGE"} ${UnitFormatter.formatLengthCompact(kotlin.math.abs(result.leftOuterLensToEdgeMeters), unit)}",
-                color = colorAmber,
+            val track1Specs = mutableListOf<PdfDimCalloutSpec>()
+            track1Specs.add(
+                PdfDimCalloutSpec(
+                    x1 = originX,
+                    x2 = xOf(sortedTopRow.first().centerXMeters),
+                    label = "${if (isAsymmetricTop) "L-EDGE" else "EDGE"} ${UnitFormatter.formatLengthCompact(kotlin.math.abs(result.leftOuterLensToEdgeMeters), unit)}",
+                    color = colorAmber,
+                    isBadgeOnly = false,
+                )
             )
             val targetClLens = if (isAsymmetricTop) {
                 sortedTopRow.minByOrNull { kotlin.math.abs(it.offsetFromCenterXMeters) }
@@ -1055,32 +1157,58 @@ object PdfReportGenerator {
                 sortedTopRow.firstOrNull { it.offsetFromCenterXMeters > 0.005 }
             }
             if (targetClLens != null && kotlin.math.abs(targetClLens.offsetFromCenterXMeters) > 0.005) {
-                drawPdfCompactDimCallout(
-                    canvas = canvas,
-                    x1 = topClX,
-                    x2 = xOf(targetClLens.centerXMeters),
-                    y = track1Y,
-                    label = "CL ${UnitFormatter.formatLengthCompact(kotlin.math.abs(targetClLens.offsetFromCenterXMeters), unit)}",
-                    color = colorEmerald,
+                track1Specs.add(
+                    PdfDimCalloutSpec(
+                        x1 = topClX,
+                        x2 = xOf(targetClLens.centerXMeters),
+                        label = "CL ${UnitFormatter.formatLengthCompact(kotlin.math.abs(targetClLens.offsetFromCenterXMeters), unit)}",
+                        color = colorEmerald,
+                        isBadgeOnly = false,
+                    )
                 )
             } else {
-                drawPdfCompactBadge(canvas, topClX, track1Y, if (isSideConverge) "PAIR ON CL" else "ON CL", colorEmerald)
+                track1Specs.add(
+                    PdfDimCalloutSpec(
+                        x1 = topClX,
+                        x2 = topClX,
+                        label = if (isSideConverge) "PAIR ON CL" else "ON CL",
+                        color = colorEmerald,
+                        isBadgeOnly = true,
+                    )
+                )
             }
+            drawPdfCalloutRow(canvas, track1Specs, track1Y, box.left + 6f, box.right - 6f)
         }
 
         // Track 2: Distance between lenses (cyan)
         if (sortedTopRow.size >= 2) {
-            drawPdfCompactDimCallout(
+            drawPdfCalloutRow(
                 canvas = canvas,
-                x1 = xOf(sortedTopRow[0].centerXMeters),
-                x2 = xOf(sortedTopRow[1].centerXMeters),
+                specs = listOf(
+                    PdfDimCalloutSpec(
+                        x1 = xOf(sortedTopRow[0].centerXMeters),
+                        x2 = xOf(sortedTopRow[1].centerXMeters),
+                        label = "${if (isSideConverge) "PAIR Δ" else "LENS Δ"} ${UnitFormatter.formatLengthCompact(result.centerSpacingXMeters, unit)}",
+                        color = colorCyan,
+                        isBadgeOnly = false,
+                    )
+                ),
                 y = track2Y,
-                label = "${if (isSideConverge) "PAIR Δ" else "LENS Δ"} ${UnitFormatter.formatLengthCompact(result.centerSpacingXMeters, unit)}",
-                color = colorCyan,
+                minX = box.left + 6f,
+                maxX = box.right - 6f,
             )
         }
 
-        drawPdfDimV(canvas, worldOriginX - 14f, screenY, throwY, UnitFormatter.formatLengthCompact(result.activeThrowMeters, unit))
+        val dimLineX = (worldOriginX - 14f).coerceAtLeast(box.left + 16f)
+        drawPdfDimV(
+            canvas,
+            dimLineX,
+            screenY,
+            throwY,
+            UnitFormatter.formatLengthCompact(result.activeThrowMeters, unit),
+            minBoundX = box.left + 4f,
+            maxBoundX = box.right - 4f,
+        )
 
         val capP = Paint().apply {
             isAntiAlias = true
@@ -1105,11 +1233,13 @@ object PdfReportGenerator {
         } else {
             "${spacingCaption}${clCaption} · EDGE ${UnitFormatter.formatLengthCompact(result.endToClosestLensXMeters, unit)} · $lensPart"
         }
-        canvas.drawText(
-            captionLine,
-            box.centerX(),
-            box.top + 13f,
-            capP,
+        drawPdfFittedText(
+            canvas = canvas,
+            text = captionLine,
+            x = box.centerX(),
+            y = box.top + 13f,
+            maxWidth = box.width() - 14f,
+            paint = capP,
         )
     }
 
@@ -1123,7 +1253,7 @@ object PdfReportGenerator {
         drawDiagramFrame(canvas, box)
 
         val padL = 24f
-        val padR = 36f
+        val padR = 46f
         val padT = 24f
         val padB = 22f
         val availW = box.width() - padL - padR
@@ -1158,7 +1288,7 @@ object PdfReportGenerator {
         val shiftHalfPx = result.vShiftTravelMeters.toFloat() * scale
         canvas.drawLine(
             projX - 8f,
-            (midY - shiftHalfPx).coerceAtLeast(box.top + 16f),
+            (midY - shiftHalfPx).coerceAtLeast(box.top + 18f),
             projX - 8f,
             (midY + shiftHalfPx).coerceAtMost(box.bottom - 18f),
             Paint().apply {
@@ -1209,7 +1339,16 @@ object PdfReportGenerator {
             strokeWidth = 3f
         })
 
-        drawPdfDimV(canvas, screenX + 14f, screenTopY, screenBotY, UnitFormatter.formatLengthCompact(config.screenHeightMeters, unit))
+        drawPdfDimV(
+            canvas = canvas,
+            x = screenX + 11f,
+            y1 = screenTopY,
+            y2 = screenBotY,
+            label = UnitFormatter.formatLengthCompact(config.screenHeightMeters, unit),
+            labelOnRight = true,
+            minBoundX = box.left + 4f,
+            maxBoundX = box.right - 4f,
+        )
 
         val capP = Paint().apply {
             isAntiAlias = true
@@ -1220,17 +1359,24 @@ object PdfReportGenerator {
         }
         val weightCap = if (result.hasCompleteRiggedWeight) UnitFormatter.formatWeightCompact(result.singleUnitRiggedWeightKg, unit) else "--"
         val lensCap = if (result.hasLensSpecs) "+${UnitFormatter.formatSmallLength(result.lensProtrusionMm, unit)}" else "--"
-        canvas.drawText(
-            "CENTER-AXIS · VFOV ${String.format(Locale.US, "%.1f°", result.vFovDegrees)} · V-SHIFT ±${UnitFormatter.formatLengthCompact(result.vShiftTravelMeters, unit)} · $weightCap",
-            box.centerX(),
-            box.top + 13f,
-            capP,
+        drawPdfFittedText(
+            canvas = canvas,
+            text = "CENTER-AXIS · VFOV ${String.format(Locale.US, "%.1f°", result.vFovDegrees)} · V-SHIFT ±${UnitFormatter.formatLengthCompact(result.vShiftTravelMeters, unit)} · $weightCap",
+            x = box.centerX(),
+            y = box.top + 13f,
+            maxWidth = box.width() - 14f,
+            paint = capP,
         )
-        canvas.drawText(
-            "THROW ${UnitFormatter.formatLengthCompact(result.activeThrowMeters, unit)} · LENS $lensCap",
-            (projX + screenX) / 2f,
-            box.bottom - 7f,
-            capP,
+        val bottomCapText = "THROW ${UnitFormatter.formatLengthCompact(result.activeThrowMeters, unit)} · LENS $lensCap"
+        val bottomHalfW = capP.measureText(bottomCapText) / 2f
+        val bottomCapX = ((projX + screenX) / 2f).coerceIn(box.left + bottomHalfW + 8f, box.right - bottomHalfW - 8f)
+        drawPdfFittedText(
+            canvas = canvas,
+            text = bottomCapText,
+            x = bottomCapX,
+            y = box.bottom - 7f,
+            maxWidth = box.width() - 16f,
+            paint = capP,
         )
     }
 
@@ -1257,19 +1403,29 @@ object PdfReportGenerator {
         val itemP = Paint().apply {
             isAntiAlias = true
             color = colorMuted
-            textSize = 7.8f
+            textSize = 7.6f
             typeface = Typeface.SANS_SERIF
         }
-        var lineY = box.top + 27f
-        result.advisories.take(3).forEach { adv ->
+        val maxTextW = box.width() - 20f
+        var lineY = box.top + 26f
+        val lineStep = 10.6f
+        val maxBottomY = box.bottom - 5f
+        for (adv in result.advisories) {
+            if (lineY > maxBottomY) break
             val tag = when (adv.severity) {
                 AdvisorySeverity.CRITICAL -> "[ALERT]"
                 AdvisorySeverity.WARNING -> "[WARN]"
                 AdvisorySeverity.INFO -> "[INFO]"
                 AdvisorySeverity.NOMINAL -> "[OK]"
             }
-            canvas.drawText("$tag ${adv.title} — ${adv.detail}".take(112), box.left + 10f, lineY, itemP)
-            lineY += 12f
+            val fullText = "$tag ${adv.title} — ${adv.detail}"
+            val wrapped = wrapPdfLines(fullText, itemP, maxTextW)
+            for (line in wrapped) {
+                if (lineY > maxBottomY) break
+                canvas.drawText(line, box.left + 10f, lineY, itemP)
+                lineY += lineStep
+            }
+            lineY += 1.5f
         }
     }
 
@@ -1494,7 +1650,171 @@ object PdfReportGenerator {
         canvas.drawRect(rect, borderPaint)
     }
 
-    private fun drawPdfDimH(canvas: Canvas, x1: Float, x2: Float, y: Float, label: String) {
+    private data class PdfPlacedSlot(
+        val desiredCx: Float,
+        val halfW: Float,
+        val tag: String,
+    )
+
+    private data class PdfDimCalloutSpec(
+        val x1: Float,
+        val x2: Float,
+        val label: String,
+        val color: Int,
+        val isBadgeOnly: Boolean,
+    )
+
+    private fun resolveHorizontalSlotCenters(
+        slots: List<PdfPlacedSlot>,
+        minX: Float,
+        maxX: Float,
+        minGap: Float,
+    ): FloatArray {
+        val n = slots.size
+        if (n == 0) return FloatArray(0)
+        val order = (0 until n).sortedBy { slots[it].desiredCx }
+        val cx = FloatArray(n) { i ->
+            slots[i].desiredCx.coerceIn(minX + slots[i].halfW, maxX - slots[i].halfW)
+        }
+        repeat(4) {
+            for (k in 1 until n) {
+                val prev = order[k - 1]
+                val curr = order[k]
+                val minDist = slots[prev].halfW + slots[curr].halfW + minGap
+                val actual = cx[curr] - cx[prev]
+                if (actual < minDist) {
+                    val push = (minDist - actual) * 0.5f
+                    cx[prev] -= push
+                    cx[curr] += push
+                }
+            }
+            val last = order[n - 1]
+            cx[last] = min(cx[last], maxX - slots[last].halfW)
+            for (k in n - 2 downTo 0) {
+                val curr = order[k]
+                val next = order[k + 1]
+                cx[curr] = min(cx[curr], cx[next] - slots[next].halfW - minGap - slots[curr].halfW)
+            }
+            val first = order[0]
+            cx[first] = max(cx[first], minX + slots[first].halfW)
+            for (k in 1 until n) {
+                val prev = order[k - 1]
+                val curr = order[k]
+                cx[curr] = max(cx[curr], cx[prev] + slots[prev].halfW + minGap + slots[curr].halfW)
+            }
+        }
+        return cx
+    }
+
+    private fun drawPdfCalloutRow(
+        canvas: Canvas,
+        specs: List<PdfDimCalloutSpec>,
+        y: Float,
+        minX: Float,
+        maxX: Float,
+    ) {
+        if (specs.isEmpty()) return
+        val badgePaint = Paint().apply {
+            isAntiAlias = true
+            textSize = 6.2f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        val padH = 3.5f
+        val validSpecs = specs.filter { it.isBadgeOnly || kotlin.math.abs(it.x2 - it.x1) >= 2.5f }
+        if (validSpecs.isEmpty()) return
+
+        val slots = validSpecs.map { spec ->
+            PdfPlacedSlot(
+                desiredCx = (spec.x1 + spec.x2) / 2f,
+                halfW = badgePaint.measureText(spec.label) / 2f + padH,
+                tag = spec.label,
+            )
+        }
+        val placedCx = resolveHorizontalSlotCenters(slots, minX, maxX, 5f)
+
+        // First draw all dimension lines & leader extensions underneath the pills
+        validSpecs.forEachIndexed { idx, spec ->
+            if (!spec.isBadgeOnly) {
+                val left = min(spec.x1, spec.x2)
+                val right = max(spec.x1, spec.x2)
+                val lineP = Paint().apply {
+                    color = spec.color
+                    strokeWidth = 1.0f
+                    isAntiAlias = true
+                }
+                canvas.drawLine(left, y, right, y, lineP)
+                canvas.drawLine(left, y - 3.2f, left, y + 3.2f, lineP)
+                canvas.drawLine(right, y - 3.2f, right, y + 3.2f, lineP)
+
+                val pillL = placedCx[idx] - slots[idx].halfW
+                val pillR = placedCx[idx] + slots[idx].halfW
+                if (pillR < left) {
+                    canvas.drawLine(pillR, y, left, y, lineP)
+                } else if (pillL > right) {
+                    canvas.drawLine(right, y, pillL, y, lineP)
+                }
+            }
+        }
+
+        // Then draw all crisp non-overlapping pills on top
+        validSpecs.forEachIndexed { idx, spec ->
+            drawPdfCompactBadge(canvas, placedCx[idx], y, spec.label, spec.color)
+        }
+    }
+
+    private fun drawPdfFittedText(
+        canvas: Canvas,
+        text: String,
+        x: Float,
+        y: Float,
+        maxWidth: Float,
+        paint: Paint,
+    ) {
+        val origSize = paint.textSize
+        var out = text
+        var tw = paint.measureText(out)
+        if (tw > maxWidth && maxWidth > 12f) {
+            val scaled = (origSize * (maxWidth / tw)).coerceAtLeast(origSize * 0.78f)
+            paint.textSize = scaled
+            tw = paint.measureText(out)
+            if (tw > maxWidth) {
+                while (out.length > 4 && paint.measureText("$out…") > maxWidth) {
+                    out = out.dropLast(1)
+                }
+                out = "$out…"
+            }
+        }
+        canvas.drawText(out, x, y, paint)
+        paint.textSize = origSize
+    }
+
+    private fun wrapPdfLines(text: String, paint: Paint, maxWidth: Float): List<String> {
+        val words = text.split(" ")
+        val lines = mutableListOf<String>()
+        var current = StringBuilder()
+        for (word in words) {
+            val candidate = if (current.isEmpty()) word else "$current $word"
+            if (paint.measureText(candidate) <= maxWidth || current.isEmpty()) {
+                current = StringBuilder(candidate)
+            } else {
+                lines.add(current.toString())
+                current = StringBuilder(word)
+            }
+        }
+        if (current.isNotEmpty()) lines.add(current.toString())
+        return lines
+    }
+
+    private fun drawPdfDimH(
+        canvas: Canvas,
+        x1: Float,
+        x2: Float,
+        y: Float,
+        label: String,
+        minBoundX: Float? = null,
+        maxBoundX: Float? = null,
+    ) {
         val p = Paint().apply { color = colorMuted; strokeWidth = 0.7f }
         canvas.drawLine(x1, y, x2, y, p)
         canvas.drawLine(x1, y - 3f, x1, y + 3f, p)
@@ -1506,29 +1826,16 @@ object PdfReportGenerator {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.MONOSPACE
         }
-        canvas.drawText(label, (x1 + x2) / 2f, y - 3.5f, t)
-    }
-
-    private fun drawPdfCompactDimCallout(
-        canvas: Canvas,
-        x1: Float,
-        x2: Float,
-        y: Float,
-        label: String,
-        color: Int,
-    ) {
-        val left = min(x1, x2)
-        val right = max(x1, x2)
-        if (right - left < 3f) return
-        val lineP = Paint().apply {
-            this.color = color
-            strokeWidth = 1.0f
-            isAntiAlias = true
+        val tw = t.measureText(label)
+        var midX = (x1 + x2) / 2f
+        if (minBoundX != null && maxBoundX != null) {
+            val maxW = (maxBoundX - minBoundX).coerceAtLeast(20f)
+            val half = min(tw, maxW) / 2f
+            midX = midX.coerceIn(minBoundX + half, maxBoundX - half)
+            drawPdfFittedText(canvas, label, midX, y - 3.5f, maxW, t)
+        } else {
+            canvas.drawText(label, midX, y - 3.5f, t)
         }
-        canvas.drawLine(left, y, right, y, lineP)
-        canvas.drawLine(left, y - 3.2f, left, y + 3.2f, lineP)
-        canvas.drawLine(right, y - 3.2f, right, y + 3.2f, lineP)
-        drawPdfCompactBadge(canvas, (left + right) / 2f, y, label, color)
     }
 
     private fun drawPdfCompactBadge(
@@ -1563,7 +1870,16 @@ object PdfReportGenerator {
         canvas.drawText(label, cx, cy + 2.2f, txtP)
     }
 
-    private fun drawPdfDimV(canvas: Canvas, x: Float, y1: Float, y2: Float, label: String) {
+    private fun drawPdfDimV(
+        canvas: Canvas,
+        x: Float,
+        y1: Float,
+        y2: Float,
+        label: String,
+        labelOnRight: Boolean = false,
+        minBoundX: Float? = null,
+        maxBoundX: Float? = null,
+    ) {
         val p = Paint().apply { color = colorMuted; strokeWidth = 0.7f }
         canvas.drawLine(x, y1, x, y2, p)
         canvas.drawLine(x - 3f, y1, x + 3f, y1, p)
@@ -1575,11 +1891,26 @@ object PdfReportGenerator {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.MONOSPACE
         }
+        val spanPx = kotlin.math.abs(y2 - y1)
+        val tw = t.measureText(label)
         val midY = (y1 + y2) / 2f
-        canvas.save()
-        canvas.rotate(-90f, x - 4f, midY)
-        canvas.drawText(label, x - 4f, midY, t)
-        canvas.restore()
+        if (labelOnRight && spanPx < tw + 8f) {
+            // Short vertical bar: render horizontal label cleanly to the right of the dimension line
+            t.textAlign = Paint.Align.LEFT
+            val maxAvail = if (maxBoundX != null) (maxBoundX - (x + 5f)).coerceAtLeast(16f) else 40f
+            drawPdfFittedText(canvas, label, x + 5f, midY + t.textSize * 0.34f, maxAvail, t)
+        } else {
+            val textX = if (labelOnRight) x + 7.5f else x - 4.5f
+            val clampedTextX = if (minBoundX != null && maxBoundX != null) {
+                textX.coerceIn(minBoundX + 4f, maxBoundX - 4f)
+            } else {
+                textX
+            }
+            canvas.save()
+            canvas.rotate(-90f, clampedTextX, midY)
+            canvas.drawText(label, clampedTextX, midY, t)
+            canvas.restore()
+        }
     }
 
     private fun drawFooter(canvas: Canvas, leftText: String, rightText: String) {

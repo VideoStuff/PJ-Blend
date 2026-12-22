@@ -1,5 +1,5 @@
 // PJ Blend PWA Service Worker — Offline-First Cache with Background Refresh
-const CACHE_VERSION = 'pjblend-offline-v10';
+const CACHE_VERSION = 'pjblend-offline-v11';
 const CORE_ASSETS = [
   './',
   './index.html',
