@@ -622,12 +622,26 @@
       border: 1px solid var(--outline);
       border-radius: var(--radius-md);
       overflow: hidden;
+      transition: border-color 0.15s ease;
+    }
+    .canvas-frame.is-zoomed {
+      border-color: var(--primary);
     }
     .canvas-frame canvas {
       display: block;
       width: 100%;
       height: 360px;
       cursor: crosshair;
+      touch-action: pan-y;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .canvas-frame.is-zoomed canvas {
+      cursor: grab;
+      touch-action: none;
+    }
+    .canvas-frame.is-panning canvas {
+      cursor: grabbing;
     }
     .diagram-footer {
       display: flex;
@@ -638,6 +652,50 @@
       margin-top: 8px;
       font-size: 11px;
       color: var(--text-muted);
+    }
+    .zoom-controls {
+      display: inline-flex;
+      align-items: center;
+      background: var(--surface-variant);
+      border: 1px solid var(--outline);
+      border-radius: 999px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .zoom-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--on-surface);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      font-weight: 700;
+      min-width: 34px;
+      height: 30px;
+      padding: 0 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .zoom-btn:hover:not(:disabled) {
+      background: rgba(34, 211, 238, 0.14);
+      color: var(--primary);
+    }
+    .zoom-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    .zoom-btn.zoom-readout {
+      min-width: 52px;
+      font-size: 11px;
+      border-left: 1px solid var(--outline);
+      border-right: 1px solid var(--outline);
+    }
+    .zoom-btn.zoom-readout.active {
+      color: var(--primary);
     }
 
     /* Telemetry Grid */
@@ -1856,7 +1914,7 @@
       };
     }
 
-    function setupCanvas(canvas) {
+    function setupCanvas(canvas, viewOpts = null, bgFill = null) {
       const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2.5));
       const rect = canvas.getBoundingClientRect();
       const w = Math.max(320, Math.round(rect.width || canvas.clientWidth || 640));
@@ -1867,6 +1925,14 @@
       }
       const ctx = canvas.getContext('2d');
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (bgFill) {
+        ctx.fillStyle = bgFill;
+        ctx.fillRect(0, 0, w, h);
+      }
+      if (viewOpts && (viewOpts.zoom !== 1 || viewOpts.panX !== 0 || viewOpts.panY !== 0)) {
+        ctx.translate(viewOpts.panX, viewOpts.panY);
+        ctx.scale(viewOpts.zoom, viewOpts.zoom);
+      }
       return { ctx, w, h };
     }
 
@@ -2015,8 +2081,8 @@
     }
 
     function drawFrontBlendCanvas(canvas, cfg, res, opts = {}) {
-      const { ctx, w, h } = setupCanvas(canvas);
       const pal = getDiagramPalette(opts.theme || 'dark', !!opts.isPrint);
+      const { ctx, w, h } = setupCanvas(canvas, opts.isPrint ? null : opts.view, pal.bg);
       const unit = opts.unit || 'IMPERIAL';
       const showBlend = opts.showBlend !== false;
       const showDims = opts.showDims !== false;
@@ -2258,8 +2324,8 @@
     }
 
     function drawTopPlanCanvas(canvas, cfg, res, opts = {}) {
-      const { ctx, w, h } = setupCanvas(canvas);
       const pal = getDiagramPalette(opts.theme || 'dark', !!opts.isPrint);
+      const { ctx, w, h } = setupCanvas(canvas, opts.isPrint ? null : opts.view, pal.bg);
       const unit = opts.unit || 'IMPERIAL';
       const showDims = opts.showDims !== false;
       const selectedIdx = opts.selectedIndex || null;
@@ -2698,8 +2764,8 @@
     }
 
     function drawSideConeCanvas(canvas, cfg, res, opts = {}) {
-      const { ctx, w, h } = setupCanvas(canvas);
       const pal = getDiagramPalette(opts.theme || 'dark', !!opts.isPrint);
+      const { ctx, w, h } = setupCanvas(canvas, opts.isPrint ? null : opts.view, pal.bg);
       const unit = opts.unit || 'IMPERIAL';
       const showShift = opts.showShift !== false;
       const showDims = opts.showDims !== false;
@@ -3055,6 +3121,9 @@
       showBlend: true,
       showDims: true,
       showShift: true,
+      viewZoom: 1,
+      viewPanX: 0,
+      viewPanY: 0,
       selectedProjIndex: null,
       manualColsOverride: false,
       pickerSearch: '',
@@ -3431,12 +3500,19 @@
                   <span class="badge ${activeSeverity}">${statusLabel}</span>
                 </div>
               </div>
-              <div class="canvas-frame">
+              <div class="canvas-frame ${ui.viewZoom > 1.001 ? 'is-zoomed' : ''}" id="main-canvas-frame">
                 <canvas id="main-diagram" aria-label="Interactive projection CAD diagram"></canvas>
               </div>
               <div class="diagram-footer">
-                <span id="diag-fov-note">Tap any projector zone or row below to highlight · ${isSideConverge ? 'Side Converge: coords reference avg L+R pair midpoint' : `FOV ${result.hFovDegrees.toFixed(1)}° H × ${result.vFovDegrees.toFixed(1)}° V`}</span>
-                <span class="mono">${result.compositeResWidth}×${result.compositeResHeight} px · ${result.pixelPitchMm.toFixed(2)} mm pitch (${result.pixelsPerInch.toFixed(1)} PPI)</span>
+                <span id="diag-fov-note">${ui.viewZoom > 1.001 ? 'Drag to pan · Pinch or scroll to zoom' : `Tap zone to highlight · ${isSideConverge ? 'Side Converge: avg L+R pair midpoint' : `FOV ${result.hFovDegrees.toFixed(1)}° H × ${result.vFovDegrees.toFixed(1)}° V`}`}</span>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                  <span class="mono">${result.compositeResWidth}×${result.compositeResHeight} px · ${result.pixelPitchMm.toFixed(2)} mm pitch (${result.pixelsPerInch.toFixed(1)} PPI)</span>
+                  <div class="zoom-controls" aria-label="Diagram zoom controls">
+                    <button type="button" class="zoom-btn" id="btn-zoom-out" title="Zoom out" aria-label="Zoom out" ${ui.viewZoom <= 1.001 ? 'disabled' : ''}>−</button>
+                    <button type="button" class="zoom-btn zoom-readout ${ui.viewZoom > 1.001 ? 'active' : ''}" id="btn-zoom-reset" title="Reset zoom to 100%" aria-label="Reset zoom">${Math.round(ui.viewZoom * 100)}%</button>
+                    <button type="button" class="zoom-btn" id="btn-zoom-in" title="Zoom in" aria-label="Zoom in" ${ui.viewZoom >= 5.99 ? 'disabled' : ''}>+</button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -3563,9 +3639,64 @@
       drawActiveMainDiagram();
     }
 
+    const DIAGRAM_MIN_ZOOM = 1;
+    const DIAGRAM_MAX_ZOOM = 6;
+    const DIAGRAM_ZOOM_STEP = 1.35;
+
+    function clampDiagramViewPan(panX, panY, zoom, w, h) {
+      if (zoom <= 1.001 || w <= 0 || h <= 0) return { panX: 0, panY: 0 };
+      const slack = 28;
+      return {
+        panX: clamp(panX, w - w * zoom - slack, slack),
+        panY: clamp(panY, h - h * zoom - slack, slack),
+      };
+    }
+
+    function applyZoomAround(factor, anchorX, anchorY, w, h) {
+      const nextZoom = clamp(ui.viewZoom * factor, DIAGRAM_MIN_ZOOM, DIAGRAM_MAX_ZOOM);
+      if (nextZoom <= 1.001) {
+        ui.viewZoom = 1;
+        ui.viewPanX = 0;
+        ui.viewPanY = 0;
+        return;
+      }
+      const worldX = (anchorX - ui.viewPanX) / ui.viewZoom;
+      const worldY = (anchorY - ui.viewPanY) / ui.viewZoom;
+      const clamped = clampDiagramViewPan(anchorX - worldX * nextZoom, anchorY - worldY * nextZoom, nextZoom, w, h);
+      ui.viewZoom = nextZoom;
+      ui.viewPanX = clamped.panX;
+      ui.viewPanY = clamped.panY;
+    }
+
+    function syncZoomToolbarUi() {
+      const isZoomed = ui.viewZoom > 1.001;
+      const frame = document.getElementById('main-canvas-frame');
+      if (frame) frame.classList.toggle('is-zoomed', isZoomed);
+      const btnOut = document.getElementById('btn-zoom-out');
+      const btnIn = document.getElementById('btn-zoom-in');
+      const btnReset = document.getElementById('btn-zoom-reset');
+      if (btnOut) btnOut.disabled = !isZoomed;
+      if (btnIn) btnIn.disabled = ui.viewZoom >= DIAGRAM_MAX_ZOOM - 0.01;
+      if (btnReset) {
+        btnReset.textContent = `${Math.round(ui.viewZoom * 100)}%`;
+        btnReset.classList.toggle('active', isZoomed);
+      }
+      const fn = document.getElementById('diag-fov-note');
+      if (fn) {
+        const isSideConverge = config.stackingMode === 'SIDE_CONVERGE';
+        fn.textContent = isZoomed
+          ? 'Drag to pan · Pinch or scroll to zoom'
+          : `Tap zone to highlight · ${isSideConverge ? 'Side Converge: avg L+R pair midpoint' : `FOV ${result.hFovDegrees.toFixed(1)}° H × ${result.vFovDegrees.toFixed(1)}° V`}`;
+      }
+    }
+
     function drawActiveMainDiagram() {
       const canvas = document.getElementById('main-diagram');
       if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const clamped = clampDiagramViewPan(ui.viewPanX, ui.viewPanY, ui.viewZoom, rect.width || 640, rect.height || 360);
+      ui.viewPanX = clamped.panX;
+      ui.viewPanY = clamped.panY;
       const opts = {
         theme: settings.theme,
         unit: settings.unit,
@@ -3574,6 +3705,7 @@
         showShift: ui.showShift,
         selectedIndex: ui.selectedProjIndex,
         isPrint: false,
+        view: { zoom: ui.viewZoom, panX: ui.viewPanX, panY: ui.viewPanY },
       };
       if (ui.diagramTab === 'top') {
         const containerW = canvas.parentElement?.clientWidth || canvas.clientWidth || 640;
@@ -3584,6 +3716,7 @@
         if (ui.diagramTab === 'front') lastHitRegions = drawFrontBlendCanvas(canvas, config, result, opts);
         else lastHitRegions = drawSideConeCanvas(canvas, config, result, opts);
       }
+      syncZoomToolbarUi();
     }
 
     function bindCalculatorEvents() {
@@ -3699,7 +3832,13 @@
       document.querySelectorAll('[data-stack]').forEach((b) => b.addEventListener('click', () => { config.stackingMode = b.dataset.stack; recompute(false); renderAll(); }));
       document.querySelectorAll('[data-blend]').forEach((b) => b.addEventListener('click', () => { config.blendMode = b.dataset.blend; recompute(false); renderAll(); }));
 
-      document.querySelectorAll('[data-diag]').forEach((b) => b.addEventListener('click', () => { ui.diagramTab = b.dataset.diag; renderCalculator(); }));
+      document.querySelectorAll('[data-diag]').forEach((b) => b.addEventListener('click', () => {
+        ui.diagramTab = b.dataset.diag;
+        ui.viewZoom = 1;
+        ui.viewPanX = 0;
+        ui.viewPanY = 0;
+        renderCalculator();
+      }));
       const togDims = document.getElementById('tog-dims');
       const togBlend = document.getElementById('tog-blend');
       const togShift = document.getElementById('tog-shift');
@@ -3716,11 +3855,175 @@
       });
 
       const canvas = document.getElementById('main-diagram');
+      const frame = document.getElementById('main-canvas-frame');
+      const btnZoomIn = document.getElementById('btn-zoom-in');
+      const btnZoomOut = document.getElementById('btn-zoom-out');
+      const btnZoomReset = document.getElementById('btn-zoom-reset');
+
+      if (btnZoomIn && canvas) {
+        btnZoomIn.addEventListener('click', () => {
+          const r = canvas.getBoundingClientRect();
+          applyZoomAround(DIAGRAM_ZOOM_STEP, r.width / 2, r.height / 2, r.width, r.height);
+          drawActiveMainDiagram();
+        });
+      }
+      if (btnZoomOut && canvas) {
+        btnZoomOut.addEventListener('click', () => {
+          const r = canvas.getBoundingClientRect();
+          applyZoomAround(1 / DIAGRAM_ZOOM_STEP, r.width / 2, r.height / 2, r.width, r.height);
+          drawActiveMainDiagram();
+        });
+      }
+      if (btnZoomReset) {
+        btnZoomReset.addEventListener('click', () => {
+          ui.viewZoom = 1;
+          ui.viewPanX = 0;
+          ui.viewPanY = 0;
+          drawActiveMainDiagram();
+        });
+      }
+
       if (canvas) {
-        canvas.addEventListener('click', (ev) => {
+        let isDragging = false;
+        let dragMoved = false;
+        let dragStartX = 0;
+        let dragStartY = 0;
+        let startPanX = 0;
+        let startPanY = 0;
+        let lastTapTime = 0;
+        let lastTapX = 0;
+        let lastTapY = 0;
+        let pinchStartDist = 0;
+        let pinchMidX = 0;
+        let pinchMidY = 0;
+
+        // Desktop mouse wheel / trackpad pinch zoom centered at cursor
+        canvas.addEventListener('wheel', (ev) => {
+          ev.preventDefault();
           const rect = canvas.getBoundingClientRect();
-          const x = ev.clientX - rect.left;
-          const y = ev.clientY - rect.top;
+          const mx = ev.clientX - rect.left;
+          const my = ev.clientY - rect.top;
+          const delta = ev.deltaY;
+          if (delta === 0) return;
+          const factor = delta < 0 ? 1.15 : 1 / 1.15;
+          applyZoomAround(factor, mx, my, rect.width, rect.height);
+          drawActiveMainDiagram();
+        }, { passive: false });
+
+        // Desktop mouse & single-pointer drag panning (active when zoomed)
+        canvas.addEventListener('pointerdown', (ev) => {
+          if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+          if (ui.viewZoom > 1.001) {
+            isDragging = true;
+            dragMoved = false;
+            dragStartX = ev.clientX;
+            dragStartY = ev.clientY;
+            startPanX = ui.viewPanX;
+            startPanY = ui.viewPanY;
+            if (frame) frame.classList.add('is-panning');
+            try { canvas.setPointerCapture(ev.pointerId); } catch {}
+          }
+        });
+
+        canvas.addEventListener('pointermove', (ev) => {
+          if (!isDragging) return;
+          const dx = ev.clientX - dragStartX;
+          const dy = ev.clientY - dragStartY;
+          if (Math.hypot(dx, dy) > 4) dragMoved = true;
+          const rect = canvas.getBoundingClientRect();
+          const clamped = clampDiagramViewPan(startPanX + dx, startPanY + dy, ui.viewZoom, rect.width, rect.height);
+          ui.viewPanX = clamped.panX;
+          ui.viewPanY = clamped.panY;
+          drawActiveMainDiagram();
+        });
+
+        const endPointerDrag = (ev) => {
+          if (!isDragging) return;
+          isDragging = false;
+          if (frame) frame.classList.remove('is-panning');
+          try { canvas.releasePointerCapture(ev.pointerId); } catch {}
+        };
+        canvas.addEventListener('pointerup', endPointerDrag);
+        canvas.addEventListener('pointercancel', endPointerDrag);
+
+        // Mobile two-finger pinch-to-zoom + two-finger pan (works from 100% while 1-finger scroll stays native at 100%)
+        canvas.addEventListener('touchstart', (ev) => {
+          if (ev.touches.length === 2) {
+            isDragging = false;
+            dragMoved = true;
+            const rect = canvas.getBoundingClientRect();
+            const t0 = ev.touches[0], t1 = ev.touches[1];
+            pinchStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY) || 1;
+            pinchMidX = (t0.clientX + t1.clientX) / 2 - rect.left;
+            pinchMidY = (t0.clientY + t1.clientY) / 2 - rect.top;
+          } else if (ev.touches.length === 1) {
+            const now = Date.now();
+            const t = ev.touches[0];
+            if (now - lastTapTime < 280 && Math.hypot(t.clientX - lastTapX, t.clientY - lastTapY) < 28) {
+              ev.preventDefault();
+              const rect = canvas.getBoundingClientRect();
+              if (ui.viewZoom > 1.05) {
+                ui.viewZoom = 1; ui.viewPanX = 0; ui.viewPanY = 0;
+              } else {
+                applyZoomAround(2.25, t.clientX - rect.left, t.clientY - rect.top, rect.width, rect.height);
+              }
+              drawActiveMainDiagram();
+              lastTapTime = 0;
+            } else {
+              lastTapTime = now;
+              lastTapX = t.clientX;
+              lastTapY = t.clientY;
+            }
+          }
+        }, { passive: false });
+
+        canvas.addEventListener('touchmove', (ev) => {
+          if (ev.touches.length === 2) {
+            ev.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            const t0 = ev.touches[0], t1 = ev.touches[1];
+            const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY) || 1;
+            const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+            const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
+            const factor = dist / pinchStartDist;
+            pinchStartDist = dist;
+            applyZoomAround(factor, midX, midY, rect.width, rect.height);
+            const clamped = clampDiagramViewPan(ui.viewPanX + (midX - pinchMidX), ui.viewPanY + (midY - pinchMidY), ui.viewZoom, rect.width, rect.height);
+            ui.viewPanX = clamped.panX;
+            ui.viewPanY = clamped.panY;
+            pinchMidX = midX;
+            pinchMidY = midY;
+            drawActiveMainDiagram();
+          }
+        }, { passive: false });
+
+        canvas.addEventListener('touchend', (ev) => {
+          if (ev.touches.length < 2) pinchStartDist = 0;
+        });
+        canvas.addEventListener('touchcancel', () => { pinchStartDist = 0; });
+
+        // Desktop double-click zoom toggle
+        canvas.addEventListener('dblclick', (ev) => {
+          const rect = canvas.getBoundingClientRect();
+          if (ui.viewZoom > 1.05) {
+            ui.viewZoom = 1; ui.viewPanX = 0; ui.viewPanY = 0;
+          } else {
+            applyZoomAround(2.25, ev.clientX - rect.left, ev.clientY - rect.top, rect.width, rect.height);
+          }
+          drawActiveMainDiagram();
+        });
+
+        // Inverse-transformed projector tap hit-testing (skips selection after pan drag)
+        canvas.addEventListener('click', (ev) => {
+          if (dragMoved) {
+            dragMoved = false;
+            return;
+          }
+          const rect = canvas.getBoundingClientRect();
+          const sx = ev.clientX - rect.left;
+          const sy = ev.clientY - rect.top;
+          const x = (sx - ui.viewPanX) / ui.viewZoom;
+          const y = (sy - ui.viewPanY) / ui.viewZoom;
           const hit = lastHitRegions.find((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
           ui.selectedProjIndex = hit ? (ui.selectedProjIndex === hit.index ? null : hit.index) : null;
           renderCalculator();

@@ -6,17 +6,41 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CenterFocusWeak
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -29,11 +53,16 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.domain.MeasurementUnit
 import com.example.domain.ProjectionConfig
@@ -47,11 +76,44 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 enum class DiagramTab(val label: String) {
     FRONT_BLEND("Front Blend"),
     TOP_PLAN("Throw Plan"),
     SIDE_CONE("Side Cone"),
+}
+
+private const val DIAGRAM_MIN_ZOOM = 1f
+private const val DIAGRAM_MAX_ZOOM = 6f
+private const val DIAGRAM_ZOOM_STEP = 1.35f
+
+private fun clampDiagramPan(pan: Offset, zoom: Float, viewport: IntSize): Offset {
+    if (zoom <= 1.001f || viewport.width <= 0 || viewport.height <= 0) return Offset.Zero
+    val slack = 28f
+    val minX = viewport.width - viewport.width * zoom - slack
+    val maxX = slack
+    val minY = viewport.height - viewport.height * zoom - slack
+    val maxY = slack
+    return Offset(
+        x = pan.x.coerceIn(minX, maxX),
+        y = pan.y.coerceIn(minY, maxY),
+    )
+}
+
+private fun zoomDiagramAround(
+    currentZoom: Float,
+    currentPan: Offset,
+    factor: Float,
+    anchor: Offset,
+    viewport: IntSize,
+): Pair<Float, Offset> {
+    val newZoom = (currentZoom * factor).coerceIn(DIAGRAM_MIN_ZOOM, DIAGRAM_MAX_ZOOM)
+    if (newZoom <= 1.001f) return 1f to Offset.Zero
+    val worldX = (anchor.x - currentPan.x) / currentZoom
+    val worldY = (anchor.y - currentPan.y) / currentZoom
+    val rawPan = Offset(anchor.x - worldX * newZoom, anchor.y - worldY * newZoom)
+    return newZoom to clampDiagramPan(rawPan, newZoom, viewport)
 }
 
 @Composable
@@ -71,55 +133,254 @@ fun ProjectionDiagramCanvas(
     val studioColors = LocalStudioColors.current
     val colorScheme = MaterialTheme.colorScheme
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val targetHeight = if (activeTab == DiagramTab.TOP_PLAN) {
-            val minWorldX = min(0.0, result.rigPoints.minOfOrNull { it.leftMeters } ?: 0.0)
-            val maxWorldX = max(config.screenWidthMeters, result.rigPoints.maxOfOrNull { it.rightMeters } ?: config.screenWidthMeters)
-            val spanW = (maxWorldX - minWorldX).coerceAtLeast(1.0)
-            val maxDepthM = max(result.maxThrowMeters, result.activeThrowMeters).coerceAtLeast(1.5) * 1.08
-            val availW = (maxWidth - 134.dp).coerceAtLeast(120.dp)
-            val targetSpanDp = availW * 0.78f
-            val desired = 128.dp + targetSpanDp * (maxDepthM / spanW).toFloat()
-            desired.coerceIn(280.dp, 540.dp)
-        } else {
-            height
-        }
-        val animatedHeight by animateDpAsState(targetValue = targetHeight, label = "diagram_height")
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
-        Box(
+    LaunchedEffect(activeTab) {
+        zoom = 1f
+        pan = Offset.Zero
+    }
+
+    LaunchedEffect(viewportSize) {
+        pan = clampDiagramPan(pan, zoom, viewportSize)
+    }
+
+    val isZoomed = zoom > 1.01f
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val targetHeight = if (activeTab == DiagramTab.TOP_PLAN) {
+                val minWorldX = min(0.0, result.rigPoints.minOfOrNull { it.leftMeters } ?: 0.0)
+                val maxWorldX = max(config.screenWidthMeters, result.rigPoints.maxOfOrNull { it.rightMeters } ?: config.screenWidthMeters)
+                val spanW = (maxWorldX - minWorldX).coerceAtLeast(1.0)
+                val maxDepthM = max(result.maxThrowMeters, result.activeThrowMeters).coerceAtLeast(1.5) * 1.08
+                val availW = (maxWidth - 134.dp).coerceAtLeast(120.dp)
+                val targetSpanDp = availW * 0.78f
+                val desired = 128.dp + targetSpanDp * (maxDepthM / spanW).toFloat()
+                desired.coerceIn(280.dp, 540.dp)
+            } else {
+                height
+            }
+            val animatedHeight by animateDpAsState(targetValue = targetHeight, label = "diagram_height")
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(animatedHeight)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(studioColors.diagramBg)
+                    .border(
+                        width = if (isZoomed) 1.4.dp else 1.dp,
+                        color = if (isZoomed) colorScheme.primary.copy(alpha = 0.65f) else colorScheme.outline,
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                    .onSizeChanged { viewportSize = it }
+                    // Pinch-to-zoom (always active) + single-finger pan (active only when zoomed so page scrolls at 1x)
+                    .pointerInput(activeTab) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var pinchActive = false
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2) {
+                                    pinchActive = true
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val (nextZoom, anchoredPan) = zoomDiagramAround(
+                                        currentZoom = zoom,
+                                        currentPan = pan,
+                                        factor = zoomChange,
+                                        anchor = centroid,
+                                        viewport = viewportSize,
+                                    )
+                                    zoom = nextZoom
+                                    pan = clampDiagramPan(anchoredPan + panChange, nextZoom, viewportSize)
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                } else if (!pinchActive && pressedCount == 1 && zoom > 1.01f) {
+                                    val panChange = event.calculatePan()
+                                    if (panChange != Offset.Zero) {
+                                        pan = clampDiagramPan(pan + panChange, zoom, viewportSize)
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    }
+                    // Desktop / ChromeOS / tablet mouse-wheel zoom around cursor position
+                    .pointerInput(activeTab) {
+                        awaitPointerScopeLoop@ while (true) {
+                            awaitPointerEventScope {
+                                val event = awaitPointerEvent()
+                                if (event.type == PointerEventType.Scroll) {
+                                    val change = event.changes.firstOrNull() ?: return@awaitPointerEventScope
+                                    val scrollY = change.scrollDelta.y
+                                    if (scrollY != 0f) {
+                                        val factor = if (scrollY < 0f) 1.18f else 1f / 1.18f
+                                        val (nextZoom, nextPan) = zoomDiagramAround(
+                                            currentZoom = zoom,
+                                            currentPan = pan,
+                                            factor = factor,
+                                            anchor = change.position,
+                                            viewport = viewportSize,
+                                        )
+                                        zoom = nextZoom
+                                        pan = nextPan
+                                        change.consume()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Double-tap anywhere on Side Cone to toggle zoom
+                    .let { mod ->
+                        if (activeTab == DiagramTab.SIDE_CONE) {
+                            mod.pointerInput(activeTab) {
+                                detectTapGestures(
+                                    onDoubleTap = { tap ->
+                                        if (zoom > 1.05f) {
+                                            zoom = 1f
+                                            pan = Offset.Zero
+                                        } else {
+                                            val (nextZoom, nextPan) = zoomDiagramAround(zoom, pan, 2.25f, tap, viewportSize)
+                                            zoom = nextZoom
+                                            pan = nextPan
+                                        }
+                                    },
+                                )
+                            }
+                        } else {
+                            mod
+                        }
+                    }
+                    .testTag("diagram_viewport_${activeTab.name.lowercase(Locale.US)}")
+            ) {
+                val onDoubleTapToggle: (Offset) -> Unit = { tap ->
+                    if (zoom > 1.05f) {
+                        zoom = 1f
+                        pan = Offset.Zero
+                    } else {
+                        val (nextZoom, nextPan) = zoomDiagramAround(zoom, pan, 2.25f, tap, viewportSize)
+                        zoom = nextZoom
+                        pan = nextPan
+                    }
+                }
+                when (activeTab) {
+                    DiagramTab.FRONT_BLEND -> FrontBlendElevationCanvas(
+                        config = config,
+                        result = result,
+                        unit = unit,
+                        selectedProjectorIndex = selectedProjectorIndex,
+                        showBlendHatch = showBlendHatch,
+                        showCenterMarks = showCenterMarks,
+                        showPixelGrid = showPixelGrid,
+                        zoom = zoom,
+                        pan = pan,
+                        onSelectProjector = onSelectProjector,
+                        onDoubleTap = onDoubleTapToggle,
+                    )
+
+                    DiagramTab.TOP_PLAN -> TopDownThrowPlanCanvas(
+                        config = config,
+                        result = result,
+                        unit = unit,
+                        selectedProjectorIndex = selectedProjectorIndex,
+                        zoom = zoom,
+                        pan = pan,
+                        onSelectProjector = onSelectProjector,
+                        onDoubleTap = onDoubleTapToggle,
+                    )
+
+                    DiagramTab.SIDE_CONE -> SideElevationConeCanvas(
+                        config = config,
+                        result = result,
+                        unit = unit,
+                        zoom = zoom,
+                        pan = pan,
+                    )
+                }
+            }
+        }
+
+        // Dedicated non-overlapping zoom controls strip with 48dp accessible touch targets
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(animatedHeight)
-                .clip(RoundedCornerShape(16.dp))
-                .background(studioColors.diagramBg)
-                .border(1.dp, colorScheme.outline, RoundedCornerShape(16.dp))
-                .testTag("diagram_viewport_${activeTab.name.lowercase(Locale.US)}")
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            when (activeTab) {
-                DiagramTab.FRONT_BLEND -> FrontBlendElevationCanvas(
-                    config = config,
-                    result = result,
-                    unit = unit,
-                    selectedProjectorIndex = selectedProjectorIndex,
-                    showBlendHatch = showBlendHatch,
-                    showCenterMarks = showCenterMarks,
-                    showPixelGrid = showPixelGrid,
-                    onSelectProjector = onSelectProjector,
-                )
-
-                DiagramTab.TOP_PLAN -> TopDownThrowPlanCanvas(
-                    config = config,
-                    result = result,
-                    unit = unit,
-                    selectedProjectorIndex = selectedProjectorIndex,
-                    onSelectProjector = onSelectProjector,
-                )
-
-                DiagramTab.SIDE_CONE -> SideElevationConeCanvas(
-                    config = config,
-                    result = result,
-                    unit = unit,
-                )
+            Text(
+                text = if (isZoomed) {
+                    "Drag to pan · Pinch or wheel to zoom"
+                } else {
+                    "Pinch, double-tap, or scroll to zoom"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f).padding(end = 4.dp),
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.7f)),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                            val (nextZoom, nextPan) = zoomDiagramAround(zoom, pan, 1f / DIAGRAM_ZOOM_STEP, center, viewportSize)
+                            zoom = nextZoom
+                            pan = nextPan
+                        },
+                        enabled = isZoomed,
+                        modifier = Modifier.testTag("diagram_zoom_out_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Remove,
+                            contentDescription = "Zoom out diagram",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            zoom = 1f
+                            pan = Offset.Zero
+                        },
+                        modifier = Modifier.testTag("diagram_zoom_reset_button"),
+                    ) {
+                        if (isZoomed) {
+                            Icon(
+                                imageVector = Icons.Default.CenterFocusWeak,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp).padding(end = 2.dp),
+                            )
+                        }
+                        Text(
+                            text = "${(zoom * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isZoomed) colorScheme.primary else colorScheme.onSurface,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                            val (nextZoom, nextPan) = zoomDiagramAround(zoom, pan, DIAGRAM_ZOOM_STEP, center, viewportSize)
+                            zoom = nextZoom
+                            pan = nextPan
+                        },
+                        enabled = zoom < DIAGRAM_MAX_ZOOM - 0.01f,
+                        modifier = Modifier.testTag("diagram_zoom_in_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Zoom in diagram",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -134,7 +395,10 @@ private fun FrontBlendElevationCanvas(
     showBlendHatch: Boolean,
     showCenterMarks: Boolean,
     showPixelGrid: Boolean,
+    zoom: Float,
+    pan: Offset,
     onSelectProjector: (Int?) -> Unit,
+    onDoubleTap: (Offset) -> Unit,
 ) {
     val studioColors = LocalStudioColors.current
     val colorScheme = MaterialTheme.colorScheme
@@ -143,17 +407,25 @@ private fun FrontBlendElevationCanvas(
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(result.rigPoints, selectedProjectorIndex) {
-                detectTapGestures { tap ->
-                    val hit = hitBoxes.lastOrNull { (_, rect) -> rect.contains(tap) }?.first
-                    if (hit != null) {
-                        onSelectProjector(if (hit == selectedProjectorIndex) null else hit)
-                    } else {
-                        onSelectProjector(null)
-                    }
-                }
+            .pointerInput(result.rigPoints, selectedProjectorIndex, zoom, pan) {
+                detectTapGestures(
+                    onDoubleTap = onDoubleTap,
+                    onTap = { tap ->
+                        val worldTap = if (zoom > 1.001f) Offset((tap.x - pan.x) / zoom, (tap.y - pan.y) / zoom) else tap
+                        val hit = hitBoxes.lastOrNull { (_, rect) -> rect.contains(worldTap) }?.first
+                        if (hit != null) {
+                            onSelectProjector(if (hit == selectedProjectorIndex) null else hit)
+                        } else {
+                            onSelectProjector(null)
+                        }
+                    },
+                )
             }
     ) {
+        withTransform({
+            translate(left = pan.x, top = pan.y)
+            scale(scaleX = zoom, scaleY = zoom, pivot = Offset.Zero)
+        }) {
         drawBlueprintGrid(studioColors.gridLine.copy(alpha = 0.25f))
 
         val padLeft = 58.dp.toPx()
@@ -623,6 +895,7 @@ private fun FrontBlendElevationCanvas(
             lineColor = colorScheme.onSurfaceVariant,
             textColor = colorScheme.onSurface,
         )
+        }
     }
 }
 
@@ -632,7 +905,10 @@ private fun TopDownThrowPlanCanvas(
     result: ProjectionResult,
     unit: MeasurementUnit,
     selectedProjectorIndex: Int?,
+    zoom: Float,
+    pan: Offset,
     onSelectProjector: (Int?) -> Unit,
+    onDoubleTap: (Offset) -> Unit,
 ) {
     val studioColors = LocalStudioColors.current
     val colorScheme = MaterialTheme.colorScheme
@@ -641,17 +917,25 @@ private fun TopDownThrowPlanCanvas(
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(result.rigPoints, selectedProjectorIndex) {
-                detectTapGestures { tap ->
-                    val hit = colHitBoxes.lastOrNull { (_, rect) -> rect.contains(tap) }?.first
-                    if (hit != null) {
-                        onSelectProjector(if (hit == selectedProjectorIndex) null else hit)
-                    } else {
-                        onSelectProjector(null)
-                    }
-                }
+            .pointerInput(result.rigPoints, selectedProjectorIndex, zoom, pan) {
+                detectTapGestures(
+                    onDoubleTap = onDoubleTap,
+                    onTap = { tap ->
+                        val worldTap = if (zoom > 1.001f) Offset((tap.x - pan.x) / zoom, (tap.y - pan.y) / zoom) else tap
+                        val hit = colHitBoxes.lastOrNull { (_, rect) -> rect.contains(worldTap) }?.first
+                        if (hit != null) {
+                            onSelectProjector(if (hit == selectedProjectorIndex) null else hit)
+                        } else {
+                            onSelectProjector(null)
+                        }
+                    },
+                )
             }
     ) {
+        withTransform({
+            translate(left = pan.x, top = pan.y)
+            scale(scaleX = zoom, scaleY = zoom, pivot = Offset.Zero)
+        }) {
         val padLeft = 52.dp.toPx()
         val padRight = 82.dp.toPx()
         val padTop = 38.dp.toPx()
@@ -1281,6 +1565,7 @@ private fun TopDownThrowPlanCanvas(
             maxWidth = maxCaptionW,
             paint = topCaptionPaint,
         )
+        }
     }
 }
 
@@ -1289,11 +1574,17 @@ private fun SideElevationConeCanvas(
     config: ProjectionConfig,
     result: ProjectionResult,
     unit: MeasurementUnit,
+    zoom: Float,
+    pan: Offset,
 ) {
     val studioColors = LocalStudioColors.current
     val colorScheme = MaterialTheme.colorScheme
 
     Canvas(modifier = Modifier.fillMaxSize()) {
+        withTransform({
+            translate(left = pan.x, top = pan.y)
+            scale(scaleX = zoom, scaleY = zoom, pivot = Offset.Zero)
+        }) {
         val padLeft = 36.dp.toPx()
         val padRight = 64.dp.toPx()
         val padTop = 30.dp.toPx()
@@ -1543,6 +1834,7 @@ private fun SideElevationConeCanvas(
             maxWidth = maxSideCaptionW,
             paint = captionPaint,
         )
+        }
     }
 }
 
